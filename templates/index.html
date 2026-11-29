@@ -15,7 +15,7 @@
   </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
+<body data-active-tab="{{ active_tab }}">
   <header class="navbar">
     <div class="navbar-inner">
       <div class="brand">
@@ -27,6 +27,7 @@
         <button type="button" class="tab-btn {% if active_tab == 'experiments' %}active{% endif %}" role="tab" data-tab="experiments" aria-selected="{{ 'true' if active_tab == 'experiments' else 'false' }}">Experiments</button>
         <button type="button" class="tab-btn {% if active_tab == 'benchmark' %}active{% endif %}" role="tab" data-tab="benchmark" aria-selected="{{ 'true' if active_tab == 'benchmark' else 'false' }}">Benchmark (T4)</button>
         <button type="button" class="tab-btn {% if active_tab == 'scheduling' %}active{% endif %}" role="tab" data-tab="scheduling" aria-selected="{{ 'true' if active_tab == 'scheduling' else 'false' }}">Scheduling</button>
+        <button type="button" class="tab-btn {% if active_tab == 'hybrid' %}active{% endif %}" role="tab" data-tab="hybrid" aria-selected="{{ 'true' if active_tab == 'hybrid' else 'false' }}">Hybrid</button>
         <button type="button" class="tab-btn {% if active_tab == 'about' %}active{% endif %}" role="tab" data-tab="about" aria-selected="{{ 'true' if active_tab == 'about' else 'false' }}">About / Limitations</button>
       </nav>
       <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle dark or light theme">
@@ -632,7 +633,195 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 5: ABOUT / LIMITATIONS ==================== -->
+    <!-- ==================== TAB 5: HYBRID ==================== -->
+    <section id="tab-hybrid" class="tab-panel {% if active_tab == 'hybrid' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Hybrid Workload Partitioning</h1>
+          <p class="page-sub">Split explicit <span class="mono">@region</span> programs into a dependency DAG, place segments across CPU / GPU / QPU with transfer costs, and optionally execute end-to-end.</p>
+        </div>
+      </div>
+
+      <div class="stack-16">
+        <div class="card">
+          <form id="hybrid-form" method="post" action="/hybrid#hybrid" enctype="multipart/form-data">
+            <div class="form-controls" style="margin-top: 0;">
+              <div class="field">
+                <label for="hybrid-example">Example hybrid program (<span class="mono">programs/hybrid/*</span>)</label>
+                <select id="hybrid-example" name="hybrid_example" class="select mono">
+                  {% for ex in hybrid_examples %}
+                  <option value="{{ ex.name }}" {% if selected_hybrid == ex.name %}selected{% endif %}>{{ ex.name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="hybrid-src">Or upload a <span class="mono">.hybrid.cpp</span> file</label>
+                <input id="hybrid-src" type="file" name="hybrid_src" accept=".cpp,.hybrid.cpp" class="input">
+              </div>
+              <label class="checkbox-wrap">
+                <input type="checkbox" name="no_gpu">
+                <span>disable GPU placement (<span class="mono">--no-gpu</span>)</span>
+              </label>
+            </div>
+            <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
+              <button type="submit" name="action" value="plan" class="btn btn-secondary" style="padding: 9px 16px; font-size: 13px;">Plan</button>
+              <button type="submit" name="action" value="execute" class="btn btn-primary">Plan + Execute</button>
+            </div>
+          </form>
+        </div>
+
+        {% if hybrid_error %}
+        <div class="alert alert-danger" role="alert">
+          <div>
+            <div class="alert-title">Hybrid Pipeline Error</div>
+            <div class="alert-body">{{ hybrid_error }}</div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if hybrid_result %}
+        <div class="grid-3">
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Estimated Hybrid vs All-CPU</div>
+            <div style="font-size: 22px; font-weight: 700; margin-top: 4px;">
+              {{ "%.3f"|format(hybrid_result.placement.hybrid_estimated_total_ms) }} ms
+              <span class="muted" style="font-size: 13px; font-weight: 500;">vs {{ "%.3f"|format(hybrid_result.placement.all_cpu_estimated_total_ms) }} ms</span>
+            </div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">
+              Est. Speedup: <strong>{{ "%.2f"|format(hybrid_result.placement.estimated_speedup_vs_all_cpu) }}x</strong>
+              · Transfer: {{ "%.3f"|format(hybrid_result.placement.hybrid_estimated_transfer_ms) }} ms
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Measured Hybrid vs All-CPU</div>
+            {% if hybrid_result.execution %}
+            <div style="font-size: 22px; font-weight: 700; margin-top: 4px; color: {% if hybrid_result.execution.hybrid_is_faster %}var(--ok){% else %}var(--warn){% endif %};">
+              {{ "%.3f"|format(hybrid_result.execution.hybrid.total_ms) }} ms
+              <span class="muted" style="font-size: 13px; font-weight: 500;">vs {{ "%.3f"|format(hybrid_result.execution.all_cpu_baseline.total_ms) }} ms</span>
+            </div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">
+              Measured Speedup: <strong>{{ "%.2f"|format(hybrid_result.execution.measured_speedup_vs_all_cpu) }}x</strong>
+              {% if not hybrid_result.execution.hybrid_is_faster %}(hybrid slower due to simulator/transfer overhead){% endif %}
+            </div>
+            {% else %}
+            <div class="muted" style="margin-top: 6px;">Plan-only mode (click <strong>Plan + Execute</strong> to measure real execution).</div>
+            {% endif %}
+          </div>
+
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Placement Summary</div>
+            <div style="font-size: 15px; font-weight: 600; margin-top: 6px;" class="mono">{{ hybrid_result.source }}</div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">
+              Solver: <span class="chip chip-neutral">{{ hybrid_result.algorithm }}</span>
+              Disagreements vs RF: <strong>{{ hybrid_result.placement.disagreements|length }}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">
+            <span>Task Dependency Graph</span>
+            <span class="subtle" style="font-size: 12px; font-weight: 400;">Nodes colored by assigned device · edges show transfer bytes &amp; modeled ms</span>
+          </h3>
+          <svg class="svg-chart" viewBox="0 0 {{ hybrid_result.svg_w }} {{ hybrid_result.svg_h }}" role="img" aria-label="Hybrid task dependency graph">
+            <defs>
+              <marker id="harrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-subtle)"/>
+              </marker>
+            </defs>
+            {% for e in hybrid_result.edges %}
+            <line x1="{{ e.x1 }}" y1="{{ e.y1 }}" x2="{{ e.x2 }}" y2="{{ e.y2 }}" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#harrow)"/>
+            <text x="{{ e.mx }}" y="{{ e.my }}" text-anchor="middle" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">{{ e.label }}</text>
+            <text x="{{ e.mx }}" y="{{ e.my + 24 }}" text-anchor="middle" fill="var(--text-subtle)" font-size="10" font-family="var(--font-mono)">{{ e.ms_label }}</text>
+            {% endfor %}
+
+            {% for n in hybrid_result.nodes %}
+            <rect x="{{ n.x }}" y="{{ n.y }}" width="{{ n.w }}" height="{{ n.h }}" rx="10"
+                  fill="var(--{{ n.tone }}-bg)" stroke="var(--{{ n.tone }}-border)" stroke-width="1.5"/>
+            <text x="{{ n.x + 12 }}" y="{{ n.y + 24 }}" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--font-mono)">{{ n.name }}</text>
+            <text x="{{ n.x + n.w - 12 }}" y="{{ n.y + 24 }}" text-anchor="end" fill="var(--{{ n.tone }})" font-size="11" font-weight="700">{{ n.device }}</text>
+            <text x="{{ n.x + 12 }}" y="{{ n.y + 46 }}" fill="var(--text-muted)" font-size="11">kind={{ n.kind }} · rep={{ n.repeat }}</text>
+            <text x="{{ n.x + 12 }}" y="{{ n.y + 66 }}" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">
+              est {{ "%.2f"|format(n.est_ms) }} ms{% if n.wall_ms is not none %} | act {{ "%.2f"|format(n.wall_ms) }} ms{% endif %}
+            </text>
+            {% endfor %}
+          </svg>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Segment Placement &amp; Execution Timeline</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Segment</th>
+                  <th>Kind</th>
+                  <th class="num">Repeat</th>
+                  <th>Planned</th>
+                  <th>RF Prior</th>
+                  <th class="num">Est (ms)</th>
+                  <th>Source</th>
+                  <th class="num">Measured (ms)</th>
+                  <th>Actual / Fallback</th>
+                  <th>Reliability</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in hybrid_result.rows %}
+                <tr>
+                  <td class="mono" style="font-weight: 600;">{{ r.segment }}</td>
+                  <td class="mono">{{ r.kind }}</td>
+                  <td class="num mono">{{ r.repeat }}</td>
+                  <td><span class="chip chip-{{ r.tone }}">{{ r.assigned_device }}</span></td>
+                  <td>
+                    <span class="chip chip-{{ r.rf_tone }}">{{ r.rf_recommended_target }}</span>
+                    {% if r.disagrees_with_rf %}
+                    <span class="info-tip" tabindex="0" data-tip="{{ r.disagreement_reason }}" aria-label="{{ r.disagreement_reason }}">!</span>
+                    {% endif %}
+                  </td>
+                  <td class="num mono">{{ "%.3f"|format(r.estimated_total_ms) }}</td>
+                  <td class="mono muted">{{ r.estimate_source }}</td>
+                  <td class="num mono">{% if r.measured_wall_ms is not none %}{{ "%.3f"|format(r.measured_wall_ms) }}{% else %}—{% endif %}</td>
+                  <td>
+                    {% if r.actual_device %}
+                    <span class="chip chip-{{ r.actual_tone }}">{{ r.actual_device }}</span>
+                    {% if r.fallback %}<span class="chip chip-warn" title="{{ r.fallback_reason }}">fallback</span>{% endif %}
+                    {% else %}
+                    <span class="subtle">not executed</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <span class="chip {% if r.reliability.startswith('UNRELIABLE') %}chip-danger{% elif r.reliability.startswith('CAUTION') %}chip-warn{% else %}chip-ok{% endif %}">
+                      {{ r.extraction_confidence }}
+                    </span>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="alert alert-info">
+          <div>
+            <div class="alert-title">Honesty &amp; Assumed Constants</div>
+            <div class="alert-body">
+              <div>{{ hybrid_result.placement.note }} Quantum segments execute on the Qiskit Aer simulator (not real quantum hardware).</div>
+              <div class="mono" style="font-size: 11px; margin-top: 6px; color: var(--text-muted);">
+                ASSUMED: PCIe {{ (hybrid_result.placement.assumed_constants.pcie_bandwidth_bytes_per_ms / 1e6)|round(1) }} GB/s + {{ hybrid_result.placement.assumed_constants.pcie_fixed_latency_ms }} ms latency ·
+                CPU {{ (hybrid_result.placement.assumed_constants.cpu_ops_per_ms / 1e6)|round(1) }} GFLOP/s ·
+                GPU {{ (hybrid_result.placement.assumed_constants.gpu_ops_per_ms / 1e6)|round(1) }} GFLOP/s ·
+                QPU overhead {{ hybrid_result.placement.assumed_constants.qpu_fixed_overhead_ms }} ms
+              </div>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: ABOUT / LIMITATIONS ==================== -->
     <section id="tab-about" class="tab-panel {% if active_tab == 'about' %}active{% endif %}" role="tabpanel">
       <div class="page-header">
         <div>
@@ -744,7 +933,7 @@
 
   <footer class="footer">
     <span>Output is a <b>recommended</b> execution target from static features — not a proven optimal target.</span>
-    <span>Local-only analytics UI · Port 5001</span>
+    <span>Local-only analytics UI · Port {{ dash_port or 5003 }}</span>
   </footer>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>

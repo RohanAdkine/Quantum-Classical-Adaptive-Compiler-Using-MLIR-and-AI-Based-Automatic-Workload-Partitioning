@@ -202,6 +202,12 @@ MODEL_PATH=model/workload_partitioning_best_model.joblib python test_api.py
 
 ---
 
+## Hybrid Multi-Region Partitioning (Extension)
+
+This copy (`~/mlir-project-hybrid`, branch `hybrid-partitioning`) adds explicit multi-region hybrid partitioning across `CPU`, `GPU`, and `Quantum` (`hybrid_segmenter.py`, `hybrid_cost_model.py`, `hybrid_placement.py`, `hybrid_runner.py`, `hybrid_pipeline.py`), a **Hybrid** dashboard tab (`:5003`), and `POST /hybrid-plan` (`:5002`). See [HYBRID_README.md](HYBRID_README.md) and [hybrid_format.md](hybrid_format.md) for details.
+
+---
+
 ## Contributors (PCCOE, Pune · A. Y. 2026–27)
 - **Rohan Adkine** (`123B1B076`)
 - **Chaitanya Bakare** (`123B1B087`)

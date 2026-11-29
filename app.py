@@ -115,5 +115,20 @@ def predict():
     return jsonify(result)
 
 
+@app.post("/hybrid-plan")
+def hybrid_plan():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("source"), str) or not payload["source"].strip():
+        return jsonify(error="request body must be JSON with a non-empty 'source' string"), 400
+    from hybrid_pipeline import run_hybrid_source
+    base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs", "hybrid")
+    try:
+        res = run_hybrid_source(payload["source"], base_dir=base_dir, execute=False)
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+
+
 if __name__ == "__main__":
-    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 5000)))
+    port = int(os.environ.get("PORT_API", os.environ.get("PORT", 5002)))
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=port)
