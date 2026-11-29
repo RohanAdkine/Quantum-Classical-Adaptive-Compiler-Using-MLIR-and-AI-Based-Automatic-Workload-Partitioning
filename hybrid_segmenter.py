@@ -59,6 +59,7 @@ class DataItem:
     dtype: str
     count: int
     nbytes: int
+    is_array: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -136,7 +137,7 @@ def _parse_items(spec: str, line_no: int) -> List[DataItem]:
         cnt = int(cnt_s) if cnt_s else 1
         if cnt <= 0:
             raise HybridParseError(f"array size must be > 0 in '{tok}'", line_no)
-        out.append(DataItem(name=vname, dtype=dtype, count=cnt, nbytes=cnt * DTYPE_BYTES[dtype]))
+        out.append(DataItem(name=vname, dtype=dtype, count=cnt, nbytes=cnt * DTYPE_BYTES[dtype], is_array=(cnt_s is not None)))
     return out
 
 
@@ -184,17 +185,27 @@ def _build_cpp_wrapper(seg: Segment, preamble_lines: List[str]) -> str:
             continue
         declared.remove(it.name)
         c_ty = DTYPE_C[it.dtype]
-        if it.count > 1:
+        if it.is_array or it.count > 1:
             decls.append(f"static {c_ty} {it.name}[{it.count}];")
         else:
             decls.append(f"static {c_ty} {it.name};")
 
-    indented = "\n".join(f"  {ln}" if ln.strip() else "" for ln in body.splitlines())
+    body_lines = []
+    hoisted_statics = []
+    for ln in body.splitlines():
+        if re.match(r"^\s*static\s+(?:double|float|int|long|char|bool|unsigned)\b.*\[", ln) and not body_lines:
+            hoisted_statics.append(ln.strip())
+        else:
+            body_lines.append(ln)
+
+    indented = "\n".join(f"  {ln}" if ln.strip() else "" for ln in body_lines)
     parts = []
     if preamble_lines:
         parts.extend(preamble_lines)
     if decls:
         parts.extend(decls)
+    if hoisted_statics:
+        parts.extend(hoisted_statics)
     parts.append('extern "C" void kernel() {')
     parts.append(indented)
     parts.append("}")
@@ -208,7 +219,9 @@ def _extract_segment_features(seg: Segment, preamble_lines: List[str], defines: 
         seg_cpp = os.path.join(workdir, f"{seg.name}.cpp")
         with open(seg_cpp, "w", encoding="utf-8") as fh:
             fh.write(wrapper)
-        mlir, _ = cpp_to_mlir(seg_cpp, defines, workdir=os.path.join(workdir, f"mlir_{seg.name}"))
+        mlir_dir = os.path.join(workdir, f"mlir_{seg.name}")
+        os.makedirs(mlir_dir, exist_ok=True)
+        mlir, _ = cpp_to_mlir(seg_cpp, defines, workdir=mlir_dir)
         ex = extract_features(mlir)
     elif seg.kind == "qasm":
         ex = extract_qasm_features(seg.source)
