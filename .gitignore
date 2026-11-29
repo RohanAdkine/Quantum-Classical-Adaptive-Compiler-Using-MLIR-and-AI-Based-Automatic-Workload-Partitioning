@@ -1,0 +1,17 @@
+# Virtual environment & caches
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated runtime outputs & backups
+out/
+*.bak
+*.v1.bak
+unverified_backup/
+project/
+llvm.sh
+llvm.sh.*
+
+# Duplicate root model copy (canonical model is model/workload_partitioning_best_model.joblib)
+workload_partitioning_best_model (9).joblib

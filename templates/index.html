@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Workload Partitioning — Analytics Dashboard</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wp-theme");
+        var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">WP</span>
+        <span>AI Workload Partitioning</span>
+      </div>
+      <nav class="nav-tabs" role="tablist" aria-label="Dashboard sections">
+        <button type="button" class="tab-btn {% if active_tab == 'analyse' %}active{% endif %}" role="tab" data-tab="analyse" aria-selected="{{ 'true' if active_tab == 'analyse' else 'false' }}">Analyse</button>
+        <button type="button" class="tab-btn {% if active_tab == 'experiments' %}active{% endif %}" role="tab" data-tab="experiments" aria-selected="{{ 'true' if active_tab == 'experiments' else 'false' }}">Experiments</button>
+        <button type="button" class="tab-btn {% if active_tab == 'benchmark' %}active{% endif %}" role="tab" data-tab="benchmark" aria-selected="{{ 'true' if active_tab == 'benchmark' else 'false' }}">Benchmark (T4)</button>
+        <button type="button" class="tab-btn {% if active_tab == 'scheduling' %}active{% endif %}" role="tab" data-tab="scheduling" aria-selected="{{ 'true' if active_tab == 'scheduling' else 'false' }}">Scheduling</button>
+        <button type="button" class="tab-btn {% if active_tab == 'about' %}active{% endif %}" role="tab" data-tab="about" aria-selected="{{ 'true' if active_tab == 'about' else 'false' }}">About / Limitations</button>
+      </nav>
+      <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle dark or light theme">
+        <span id="theme-icon" aria-hidden="true">◐</span>
+        <span id="theme-label">Theme</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: ANALYSE ==================== -->
+    <section id="tab-analyse" class="tab-panel {% if active_tab == 'analyse' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Static Workload Analysis</h1>
+          <p class="page-sub">Upload C/C++ or OpenQASM source to extract 5 static features, inspect SHAP attributions, and run the profiled-device recommendation pipeline.</p>
+        </div>
+      </div>
+
+      <div class="stack-24">
+        <div class="card">
+          <form id="analyse-form" method="post" enctype="multipart/form-data">
+            <div id="dropzone" class="dropzone">
+              <input id="file-input" type="file" name="src" accept=".cpp,.cc,.c,.qasm" required>
+              <div aria-hidden="true" style="font-size: 22px; color: var(--accent);">↑</div>
+              <div class="dropzone-title">Drop a source file here, or click to browse</div>
+              <div class="dropzone-sub">Supported extensions: <span class="mono">.cpp</span>, <span class="mono">.cc</span>, <span class="mono">.c</span>, <span class="mono">.qasm</span> (OpenQASM 2/3 syntax) · Max 1 MB</div>
+              <div id="file-selected" class="file-selected" hidden>
+                <span>Selected:</span>
+                <strong id="file-selected-name"></strong>
+                <span id="file-selected-size" class="subtle"></span>
+              </div>
+            </div>
+
+            <div class="form-controls">
+              <div class="field">
+                <label for="defs-input">Preprocessor defines (C/C++)</label>
+                <input id="defs-input" class="input mono" name="defs" value="{{ last_defs }}" placeholder="N=64 T=100">
+              </div>
+              <label class="checkbox-wrap">
+                <input type="checkbox" name="run" {% if last_run %}checked{% endif %}>
+                <span>run compiled CPU binary (local only)</span>
+              </label>
+              <button id="analyse-submit" type="submit" class="btn btn-primary">
+                <span class="spinner" aria-hidden="true"></span>
+                <span id="analyse-btn-text">Analyse</span>
+              </button>
+            </div>
+
+            {% if samples %}
+            <div class="sample-bar">
+              <span class="subtle" style="font-size: 12px; font-weight: 600;">Load sample:</span>
+              {% for s in samples %}
+              <button type="button" class="sample-btn" data-sample="{{ s.name }}" data-defs="{{ s.defs }}" title="Load {{ s.name }} ({{ s.kind }})">{{ s.label }}{% if s.defs %} ({{ s.defs }}){% endif %}</button>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </form>
+        </div>
+
+        {% if error %}
+        <div class="alert alert-danger" role="alert">
+          <div>
+            <div class="alert-title">Analysis Failed</div>
+            <div class="alert-body">{{ error }}</div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if result %}
+          {% if result.rel_banner %}
+          <div class="alert alert-{{ result.rel_banner.level }}" role="alert">
+            <div>
+              <div class="alert-title">{{ result.rel_banner.title }}</div>
+              <div class="alert-body">{{ result.rel_banner.text }}</div>
+            </div>
+          </div>
+          {% endif %}
+
+          <!-- Hero Card -->
+          <div class="card hero-card tone-{{ result.target_tone }}">
+            <div class="hero-main">
+              <h2 class="hero-heading">
+                <span>Recommendation:</span>
+                <span class="chip chip-{{ result.target_tone }}">{{ result.predicted_target }}</span>
+                <span class="muted">&rarr;</span>
+                <span>{{ result.backend_name }}</span>
+              </h2>
+              <div class="muted" style="font-size: 13px;">
+                Profiled-device recommendation for <span class="mono">{{ result.filename }}</span>
+                {% if result.defs %}with <span class="mono">{{ result.defs }}</span>{% endif %}
+              </div>
+              <div class="hero-badges">
+                <span class="chip chip-{{ result.backend_badge.tone }}">{{ result.backend_badge.label }}</span>
+                <span class="chip {% if result.extraction_confidence == 'low' %}chip-danger{% elif result.extraction_confidence == 'medium' %}chip-warn{% else %}chip-ok{% endif %}">
+                  extraction: {{ result.extraction_confidence }}
+                </span>
+              </div>
+            </div>
+
+            <div class="gauge-box" aria-label="Model confidence {{ result.confidence_pct }} percent">
+              <svg class="gauge-svg" viewBox="0 0 96 96" role="img" aria-hidden="true">
+                <circle class="gauge-track" cx="48" cy="48" r="38"></circle>
+                <circle class="gauge-fill tone-{{ result.target_tone }}" cx="48" cy="48" r="38"
+                        stroke-dasharray="{{ result.gauge_circ }}"
+                        stroke-dashoffset="{{ result.gauge_offset }}"></circle>
+              </svg>
+              <div>
+                <div style="font-size: 22px; font-weight: 700; line-height: 1.1;">{{ result.confidence_pct }}%</div>
+                <div class="subtle" style="font-size: 12px;">Model confidence</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5 Feature Metric Cards -->
+          <div class="grid-5">
+            {% for f in result.features %}
+            <div class="metric-card" data-raw="{{ f.raw }}">
+              <div class="metric-head">
+                <span>{{ f.label }}</span>
+                <span class="info-tip" tabindex="0" data-tip="{{ f.tooltip }}" aria-label="{{ f.tooltip }}">?</span>
+              </div>
+              <div class="metric-value">
+                <span>{{ f.formatted }}</span>
+                {% if f.unit %}<span class="metric-unit">{{ f.unit }}</span>{% endif %}
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+
+          <!-- Class Probabilities + SHAP Chart -->
+          <div class="grid-2">
+            <div class="card">
+              <h3 class="card-title">
+                <span>Class Probabilities</span>
+                <span class="subtle" style="font-size: 12px; font-weight: 400;">Random Forest vote share</span>
+              </h3>
+              <div class="prob-list">
+                {% for p in result.probabilities %}
+                <div class="prob-row">
+                  <span class="chip chip-{{ p.tone }}">{{ p.name }}</span>
+                  <div class="prob-track" role="progressbar" aria-valuenow="{{ p.pct }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="prob-fill tone-{{ p.tone }}" style="width: {{ p.pct }}%;"></div>
+                  </div>
+                  <span class="mono num" style="font-size: 13px; font-weight: {% if p.is_winner %}700{% else %}500{% endif %};">{{ p.pct }}%</span>
+                </div>
+                {% endfor %}
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">
+                <span>SHAP Feature Contributions</span>
+                <span class="subtle" style="font-size: 12px; font-weight: 400;">Toward {{ result.predicted_target }} (sorted by |impact|)</span>
+              </h3>
+              {% if result.shap %}
+              <svg class="svg-chart" viewBox="0 0 600 {{ 28 + result.shap|length * 36 }}" role="img" aria-label="SHAP diverging bar chart toward {{ result.predicted_target }}">
+                <line x1="350" y1="8" x2="350" y2="{{ 14 + result.shap|length * 36 }}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="3 3"/>
+                <text x="350" y="{{ 24 + result.shap|length * 36 }}" text-anchor="middle" fill="var(--text-subtle)" font-size="10">0</text>
+                <text x="275" y="{{ 24 + result.shap|length * 36 }}" text-anchor="middle" fill="var(--text-subtle)" font-size="10">&larr; away</text>
+                <text x="425" y="{{ 24 + result.shap|length * 36 }}" text-anchor="middle" fill="var(--text-subtle)" font-size="10">toward &rarr;</text>
+                {% for item in result.shap %}
+                  {% set y = 12 + loop.index0 * 36 %}
+                  {% set bw = (item.width_pct / 100.0 * 140.0)|round(1) %}
+                  <text x="8" y="{{ y + 15 }}" fill="var(--text)" font-size="12" font-weight="500">{{ item.label }}</text>
+                  {% if item.positive %}
+                    <rect x="350" y="{{ y + 3 }}" width="{{ bw }}" height="16" rx="4" fill="var(--{{ result.target_tone }})"/>
+                    <text x="{{ 356 + bw }}" y="{{ y + 15 }}" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">{{ item.formatted }}</text>
+                  {% else %}
+                    <rect x="{{ 350 - bw }}" y="{{ y + 3 }}" width="{{ bw }}" height="16" rx="4" fill="var(--danger)"/>
+                    <text x="{{ 344 - bw }}" y="{{ y + 15 }}" text-anchor="end" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">{{ item.formatted }}</text>
+                  {% endif %}
+                {% endfor %}
+              </svg>
+              {% else %}
+              <div class="empty-state">SHAP TreeExplainer unavailable for this model.</div>
+              {% endif %}
+            </div>
+          </div>
+
+          {% if result.warnings %}
+          <div class="card">
+            <h3 class="card-title">Extraction Warnings</h3>
+            <ul style="margin: 0; padding-left: 18px; color: var(--warn);">
+              {% for w in result.warnings %}
+              <li style="margin-bottom: 4px;"><span style="color: var(--text);">{{ w }}</span></li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endif %}
+
+          <!-- Backend Output Panel -->
+          <div class="card">
+            <h3 class="card-title">
+              <span>Backend Output</span>
+              <span class="chip chip-{{ result.backend_badge.tone }}">{{ result.backend_badge.label }}</span>
+            </h3>
+
+            {% if result.backend_notes %}
+            <p class="muted" style="margin: 0 0 14px;">{{ result.backend_notes }}</p>
+            {% endif %}
+
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+              {% if result.runtime_ms is not none and result.backend_badge.tone == 'gpu' %}
+              <span class="chip chip-gpu">GPU kernel: {{ "%.3f"|format(result.runtime_ms) }} ms (CUDA events)</span>
+              {% if result.e2e_ms is not none %}<span class="chip chip-neutral">End-to-end (H2D+kernel+D2H): {{ "%.3f"|format(result.e2e_ms) }} ms</span>{% endif %}
+              {% if result.gpu_name %}<span class="chip chip-neutral">{{ result.gpu_name }}</span>{% endif %}
+              {% elif result.runtime_ms is not none %}
+              <span class="chip chip-cpu">CPU run: {{ "%.3f"|format(result.runtime_ms) }} ms (clang -O0, unoptimised)</span>
+              {% endif %}
+              {% if result.qpu_meta %}
+              <span class="chip chip-quantum">Qubits: {{ result.qpu_meta.qubits }}</span>
+              <span class="chip chip-neutral">Gates: {{ result.qpu_meta.gates }}</span>
+              <span class="chip chip-neutral">Depth: {{ result.qpu_meta.depth }}</span>
+              {% if result.qpu_meta.shots %}<span class="chip chip-neutral">Shots: {{ result.qpu_meta.shots }}</span>{% endif %}
+              {% endif %}
+            </div>
+
+            {% if result.counts_top5 %}
+            <div style="margin-bottom: 16px;">
+              <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 8px;">Aer Simulator Top-5 Measurement Outcomes</div>
+              <div class="prob-list">
+                {% for c in result.counts_top5 %}
+                <div class="prob-row" style="grid-template-columns: 110px 1fr 90px;">
+                  <span class="mono" style="font-size: 12px;">|{{ c.state }}&rangle;</span>
+                  <div class="prob-track">
+                    <div class="prob-fill tone-quantum" style="width: {{ c.pct }}%;"></div>
+                  </div>
+                  <span class="mono num" style="font-size: 12px;">{{ c.count }} ({{ c.pct }}%)</span>
+                </div>
+                {% endfor %}
+              </div>
+            </div>
+            {% endif %}
+
+            {% if result.artifacts %}
+            <div class="code-tabs">
+              <div class="code-tab-list" role="tablist">
+                {% for art in result.artifacts %}
+                <button type="button" class="code-tab-btn {% if loop.first %}active{% endif %}" data-code-tab="art-{{ loop.index0 }}">{{ art.filename }} ({{ art.total_lines }} lines)</button>
+                {% endfor %}
+              </div>
+              <button type="button" id="copy-code-btn" class="btn btn-secondary">Copy</button>
+            </div>
+            {% for art in result.artifacts %}
+            <div id="art-{{ loop.index0 }}" class="code-pane {% if loop.first %}active{% endif %}" data-raw-code="{{ art.raw_text }}">
+              {% if art.truncated %}
+              <div class="subtle" style="font-size: 11px; margin-bottom: 6px;">Showing first 250 of {{ art.total_lines }} lines.</div>
+              {% endif %}
+              <div class="code-wrap">
+                <table class="code-table">
+                  <tbody>
+                    {% for ln in art.lines %}
+                    <tr><td class="code-ln">{{ loop.index }}</td><td>{{ ln }}</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            {% endfor %}
+            {% endif %}
+          </div>
+
+          <div class="subtle" style="font-size: 12px; text-align: center;">
+            Output is a <strong>recommended execution target</strong> from static features — not a proven optimal target.
+          </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: EXPERIMENTS ==================== -->
+    <section id="tab-experiments" class="tab-panel {% if active_tab == 'experiments' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Pipeline Experiments</h1>
+          <p class="page-sub">Recorded runs from <span class="mono">results_pipeline.csv</span> across sample C++ and OpenQASM workloads.</p>
+        </div>
+      </div>
+
+      {% if experiments.missing %}
+      <div class="card empty-state">
+        <div style="font-weight: 600; margin-bottom: 6px;">No Experiment Data Available</div>
+        <div class="muted">{{ experiments.error }}</div>
+      </div>
+      {% else %}
+      <div class="stack-16">
+        <div class="grid-3">
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Total Recorded Runs</div>
+            <div style="font-size: 26px; font-weight: 700; margin-top: 4px;">{{ experiments.summary.total }}</div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">
+              <span class="chip chip-cpu">CPU: {{ experiments.summary.cpu_count }}</span>
+              <span class="chip chip-gpu">GPU: {{ experiments.summary.gpu_count }}</span>
+              <span class="chip chip-quantum">QPU: {{ experiments.summary.quantum_count }}</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Reliable Extractions (OK)</div>
+            <div style="font-size: 26px; font-weight: 700; margin-top: 4px; color: var(--ok);">{{ experiments.summary.ok_count }}</div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">Static compile-time bounds verified</div>
+          </div>
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Known Failure Cases (UNRELIABLE)</div>
+            <div style="font-size: 26px; font-weight: 700; margin-top: 4px; color: var(--danger);">{{ experiments.summary.unreliable_count }}</div>
+            <div class="subtle" style="font-size: 12px; margin-top: 4px;">Data-dependent loops</div>
+          </div>
+        </div>
+
+        <div class="alert alert-warn">
+          <div>
+            <div class="alert-title">Note on UNRELIABLE Rows</div>
+            <div class="alert-body">Rows marked <strong>UNRELIABLE</strong> (<span class="mono">insertion_sort.cpp</span>, <span class="mono">bfs.cpp</span>) are known failure cases caused by data-dependent loops and branches where static CFG analysis cannot determine exact dynamic trip counts.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="form-controls" style="margin-top: 0; margin-bottom: 14px;">
+            <div class="field" style="flex: 2 1 220px;">
+              <label for="exp-search">Search program or defines</label>
+              <input id="exp-search" class="input" placeholder="Filter by program name or defines...">
+            </div>
+            <div class="field" style="flex: 0 1 160px;">
+              <label for="exp-target">Target</label>
+              <select id="exp-target" class="select">
+                <option value="ALL">All targets</option>
+                <option value="CPU">CPU</option>
+                <option value="GPU">GPU</option>
+                <option value="Quantum">Quantum</option>
+              </select>
+            </div>
+            <div class="field" style="flex: 0 1 170px;">
+              <label for="exp-rel">Reliability</label>
+              <select id="exp-rel" class="select">
+                <option value="ALL">All states</option>
+                <option value="OK">OK</option>
+                <option value="UNRELIABLE">UNRELIABLE</option>
+                <option value="CAUTION">CAUTION</option>
+              </select>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <button type="button" id="exp-reset" class="btn btn-secondary">Reset</button>
+              <span id="exp-count" class="subtle" style="font-size: 12px;">{{ experiments.rows|length }} rows</span>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table id="exp-table" class="data-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-col="program" data-type="str">Program &#8597;</th>
+                  <th class="sortable" data-col="defines" data-type="str">Defines &#8597;</th>
+                  <th class="sortable num" data-col="input_size" data-type="num">Input Size &#8597;</th>
+                  <th class="sortable num" data-col="operation_count" data-type="num">Ops &#8597;</th>
+                  <th class="sortable num" data-col="loop_count" data-type="num">Loops &#8597;</th>
+                  <th class="sortable num" data-col="branch_count" data-type="num">Branches &#8597;</th>
+                  <th class="sortable num" data-col="memory_usage_mb" data-type="num">Mem (MiB) &#8597;</th>
+                  <th class="sortable" data-col="reliability" data-type="str">Reliability &#8597;</th>
+                  <th class="sortable" data-col="predicted_target" data-type="str">Target &#8597;</th>
+                  <th class="sortable num" data-col="model_confidence" data-type="num">Conf &#8597;</th>
+                  <th class="sortable" data-col="backend" data-type="str">Backend &#8597;</th>
+                  <th class="sortable num" data-col="cpu_runtime_ms" data-type="num">CPU ms &#8597;</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in experiments.rows %}
+                <tr data-target="{{ r.predicted_target }}" data-rel="{{ r.reliability }}">
+                  <td class="mono" data-val="{{ r.program }}">{{ r.program }}</td>
+                  <td class="mono muted" data-val="{{ r.defines }}">{{ r.defines }}</td>
+                  <td class="num mono" data-val="{{ r.input_size }}">{{ "{:,}".format(r.input_size) }}</td>
+                  <td class="num mono" data-val="{{ r.operation_count }}">{{ "{:,}".format(r.operation_count) }}</td>
+                  <td class="num mono" data-val="{{ r.loop_count }}">{{ r.loop_count }}</td>
+                  <td class="num mono" data-val="{{ r.branch_count }}">{{ r.branch_count }}</td>
+                  <td class="num mono" data-val="{{ r.memory_usage_mb or 0 }}">{{ r.memory_fmt }}</td>
+                  <td data-val="{{ r.reliability }}">
+                    <span class="chip {% if r.reliability.startswith('UNRELIABLE') %}chip-danger{% elif r.reliability.startswith('CAUTION') %}chip-warn{% else %}chip-ok{% endif %}">{{ r.reliability }}</span>
+                  </td>
+                  <td data-val="{{ r.predicted_target }}">
+                    <span class="chip chip-{{ r.predicted_target.lower() }}">{{ r.predicted_target }}</span>
+                  </td>
+                  <td class="num mono" data-val="{{ r.model_confidence or 0 }}">{{ "%.1f"|format((r.model_confidence or 0) * 100) }}%</td>
+                  <td data-val="{{ r.backend_status }} {{ r.backend_kind }}">
+                    <span class="chip chip-neutral">{{ r.backend_status }}{% if r.backend_kind %} · {{ r.backend_kind }}{% endif %}</span>
+                  </td>
+                  <td class="num mono" data-val="{{ r.cpu_runtime_ms if r.cpu_runtime_ms is not none else -1 }}">
+                    {% if r.cpu_runtime_ms is not none %}{{ "%.3f"|format(r.cpu_runtime_ms) }}{% else %}—{% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+    </section>
+
+    <!-- ==================== TAB 3: BENCHMARK (T4) ==================== -->
+    <section id="tab-benchmark" class="tab-panel {% if active_tab == 'benchmark' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Measured CPU vs GPU Benchmark (T4)</h1>
+          <p class="page-sub">Measured execution winners across 8 kernels vs the model's profiled-device predictions (CPU/GPU projection).</p>
+        </div>
+        {% if benchmark.results %}
+        <div class="seg-control" role="group" aria-label="Benchmark label mode">
+          <button type="button" class="seg-btn active" data-bench-mode="e2e">End-to-End (label_e2e)</button>
+          <button type="button" class="seg-btn" data-bench-mode="kernel">Kernel-Only (label_kernel)</button>
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="stack-16">
+        <div class="alert alert-warn">
+          <div>
+            <div class="alert-title">Benchmark Scope Caution</div>
+            <div class="alert-body">8 hand-picked kernels, 2 shared vCPUs, assumed loop/branch counts; sweep ranges (33.9-72.6% and 59.4-90.6%) are optimistic upper bounds chosen after seeing labels.</div>
+          </div>
+        </div>
+
+        {% if benchmark.env_error %}
+        <div class="card empty-state">{{ benchmark.env_error }}</div>
+        {% else %}
+        <div class="card">
+          <h3 class="card-title">
+            <span>Measurement Environment (<span class="mono">measured_env.json</span>)</span>
+            <span class="chip {% if benchmark.env.dry_run %}chip-warn{% else %}chip-ok{% endif %}">dry_run: {{ benchmark.env.dry_run }}</span>
+          </h3>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <span class="chip chip-gpu">GPU: {{ benchmark.env.gpu }}</span>
+            <span class="chip chip-cpu">vCPUs: {{ benchmark.env.cpu_count }}</span>
+            <span class="chip chip-neutral">Python {{ benchmark.env.python }}</span>
+            <span class="chip chip-neutral">CuPy {{ benchmark.env.cupy }} / CUDA {{ benchmark.env.cuda_runtime }}</span>
+            <span class="chip chip-neutral">NumPy {{ benchmark.env.numpy }} · SciPy {{ benchmark.env.scipy }}</span>
+            <span class="chip chip-neutral">dtype: {{ benchmark.env.float_dtype }} · tie margin: &plusmn;{{ (benchmark.env.margin * 100)|int }}% · stencil steps: {{ benchmark.env.stencil_steps }}</span>
+          </div>
+          <div class="subtle mono" style="font-size: 11px; margin-top: 8px;">Platform: {{ benchmark.env.platform }}</div>
+        </div>
+        {% endif %}
+
+        {% if benchmark.results_error %}
+        <div class="card empty-state">{{ benchmark.results_error }}</div>
+        {% else %}
+        <div class="grid-2">
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">End-to-End Agreement (Default Settings)</div>
+            <div style="display: flex; align-items: baseline; gap: 12px; margin-top: 6px;">
+              <span style="font-size: 28px; font-weight: 700; color: var(--danger);">{{ benchmark.results.e2e.accuracy_pct }}%</span>
+              <span class="muted">vs <strong>{{ benchmark.results.e2e.majority_pct }}%</strong> majority baseline (always-{{ benchmark.results.e2e.majority_label }})</span>
+            </div>
+            <div class="subtle" style="font-size: 12px; margin-top: 6px;">
+              {{ benchmark.results.e2e.decided }} decided ({{ benchmark.results.e2e.cpu_wins }} CPU, {{ benchmark.results.e2e.gpu_wins }} GPU), {{ benchmark.results.e2e.ties }} TIE excluded
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="subtle" style="font-size: 12px; font-weight: 600;">Kernel-Only Agreement (Default Settings)</div>
+            <div style="display: flex; align-items: baseline; gap: 12px; margin-top: 6px;">
+              <span style="font-size: 28px; font-weight: 700; color: var(--ok);">{{ benchmark.results.kernel.accuracy_pct }}%</span>
+              <span class="muted">vs <strong>{{ benchmark.results.kernel.majority_pct }}%</strong> majority baseline (always-{{ benchmark.results.kernel.majority_label }})</span>
+            </div>
+            <div class="subtle" style="font-size: 12px; margin-top: 6px;">
+              {{ benchmark.results.kernel.decided }} decided ({{ benchmark.results.kernel.cpu_wins }} CPU, {{ benchmark.results.kernel.gpu_wins }} GPU), {{ benchmark.results.kernel.ties }} TIE excluded
+            </div>
+          </div>
+        </div>
+
+        {% for mode_key, mode_data in [('e2e', benchmark.results.e2e), ('kernel', benchmark.results.kernel)] %}
+        <div id="bench-grid-{{ mode_key }}" class="card bench-grid-panel" {% if mode_key != 'e2e' %}hidden{% endif %}>
+          <h3 class="card-title">
+            <span>Per-Workload Grid — {{ 'End-to-End (includes host-device transfer)' if mode_key == 'e2e' else 'Kernel-Only (GPU compute time)' }}</span>
+            <span class="subtle" style="font-size: 12px; font-weight: 400;">Top = Measured (M) · Bottom = Model Prediction (P) · Sizes ascending</span>
+          </h3>
+
+          {% for w in mode_data.workloads %}
+          <div class="bench-workload">
+            <div>
+              <div class="mono" style="font-weight: 600;">{{ w.name }}</div>
+              <div class="subtle" style="font-size: 11px;">{{ w.decided }}/{{ w.total }} decided</div>
+            </div>
+            <div class="bench-cells">
+              {% for c in w.cells %}
+              <div class="bench-cell {% if c.match == true %}match-ok{% elif c.match == false %}match-miss{% endif %}"
+                   title="{{ w.name }} N={{ c.size_param }} | Measured: {{ c.measured }} | Model: {{ c.predicted }} (P_gpu={{ c.p_gpu }}%) | CPU={{ c.cpu_ms }} ms, GPU={{ c.gpu_ms }} ms, speedup={{ c.speedup }}x">
+                <div class="bench-size">{{ c.size_param }}</div>
+                <div class="bench-pair">
+                  <div class="bench-row-tag"><span>M</span><span class="cell-badge cell-{{ c.measured_short }}" title="Measured winner">{{ c.measured_short }}</span></div>
+                  <div class="bench-row-tag"><span>P</span><span class="cell-badge cell-{{ c.predicted_short }}" title="Model prediction">{{ c.predicted_short }}</span></div>
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+            <div class="num">
+              <span class="chip {% if w.agreement_pct is not none and w.agreement_pct >= 70 %}chip-ok{% elif w.agreement_pct is not none and w.agreement_pct < 50 %}chip-danger{% else %}chip-warn{% endif %}">
+                {% if w.agreement_pct is not none %}{{ w.agreement_pct }}%{% else %}n/a{% endif %}
+              </span>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: SCHEDULING ==================== -->
+    <section id="tab-scheduling" class="tab-panel {% if active_tab == 'scheduling' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Batch Scheduling Simulation</h1>
+          <p class="page-sub">Comparison of FIFO, Round-Robin (RR), SJF, and LPT on full vs filtered dataset batches.</p>
+        </div>
+        <div class="seg-control" role="group" aria-label="Scheduling dataset view">
+          <button type="button" class="seg-btn active" data-sched-view="both">Side-by-Side</button>
+          <button type="button" class="seg-btn" data-sched-view="full">Full Only</button>
+          <button type="button" class="seg-btn" data-sched-view="filtered">Filtered Only</button>
+        </div>
+      </div>
+
+      <div class="stack-16">
+        <div class="card">
+          <h3 class="card-title">
+            <span>Hardware &amp; Batch Parameters</span>
+            <span class="chip chip-warn">Assumed (not measured)</span>
+          </h3>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <span class="chip chip-cpu">Assumed: 8 CPU slots · 16 GB (16,384 MB)</span>
+            <span class="chip chip-gpu">Assumed: 2 GPU slots · 8 GB (8,192 MB)</span>
+            <span class="chip chip-quantum">Assumed: 1 QPU slot · 1 GB (1,024 MB)</span>
+            {% if scheduling.full.data %}
+            <span class="chip chip-neutral">{{ scheduling.full.data.batches }} batches &times; {{ scheduling.full.data.batch_size }} jobs</span>
+            {% endif %}
+          </div>
+        </div>
+
+        <div id="sched-grid" class="grid-2">
+          {% for key, title, sub, obj in [
+            ('full', 'Full Dataset Run', 'scheduling_results_full.json (includes all profiled rows)', scheduling.full),
+            ('filtered', 'Filtered Dataset Run', 'scheduling_results_filtered.json (excludes 28 tpacf_parboil > 1e6 ms)', scheduling.filtered)
+          ] %}
+          <div id="sched-card-{{ key }}" class="card sched-panel">
+            <h3 class="card-title">
+              <span>{{ title }}</span>
+              {% if not obj.missing %}
+              <span class="chip chip-neutral">Excluded: {{ obj.data.excluded_pct }}%</span>
+              {% endif %}
+            </h3>
+            <div class="subtle mono" style="font-size: 11px; margin-bottom: 14px;">{{ sub }}</div>
+
+            {% if obj.missing %}
+            <div class="empty-state">{{ obj.error }}</div>
+            {% else %}
+            <svg class="svg-chart" viewBox="0 0 460 156" role="img" aria-label="{{ title }} mean makespan bar chart" style="margin-bottom: 14px;">
+              {% for row in obj.data.rows %}
+                {% set y = 10 + loop.index0 * 35 %}
+                {% set bw = (row.bar_pct / 100.0 * 240.0)|round(1) %}
+                <text x="4" y="{{ y + 16 }}" fill="var(--text)" font-size="12" font-weight="600" font-family="var(--font-mono)">{{ row.policy }}</text>
+                <rect x="56" y="{{ y + 3 }}" width="{{ bw }}" height="18" rx="4" fill="{% if row.policy == 'FIFO' %}var(--cpu){% elif row.policy == 'LPT' %}var(--gpu){% else %}var(--accent){% endif %}"/>
+                <text x="{{ 64 + bw }}" y="{{ y + 16 }}" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">{{ row.makespan_fmt }} ms</text>
+              {% endfor %}
+            </svg>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Policy</th>
+                    <th class="num">Mean Makespan (ms)</th>
+                    <th class="num">Utilisation</th>
+                    <th class="num">Change vs FIFO</th>
+                    <th class="num">95% CI (&plusmn;)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in obj.data.rows %}
+                  <tr>
+                    <td class="mono" style="font-weight: 600;">{{ row.policy }}</td>
+                    <td class="num mono">{{ row.makespan_fmt }}</td>
+                    <td class="num mono">{{ row.utilisation_pct }}%</td>
+                    <td class="num mono">{{ "%+.2f"|format(row.change_pct) }}%</td>
+                    <td class="num mono">&plusmn;{{ "%.2f"|format(row.ci_pct) }}%</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+
+        <div class="alert alert-info">
+          <div>
+            <div class="alert-title">Interpretation Notes &amp; Caveats</div>
+            <div class="alert-body">
+              <ul style="margin: 4px 0 0; padding-left: 18px;">
+                <li>The filtered run excludes 28 <span class="mono">tpacf_parboil</span> rows with <span class="mono">execution_time_ms &gt; 1e6</span> that dominate batch makespans.</li>
+                <li><strong>No scheduling improvement is claimed:</strong> across both runs, policy differences relative to FIFO are under 2% in every case, and only filtered LPT (-1.75% &plusmn; 1.66) is marginally outside zero.</li>
+                <li>The excluded ~3.8% represents the model's disagreement with its own training labels (jobs lacking measured duration on the predicted device), <em>not</em> generalisation error.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: ABOUT / LIMITATIONS ==================== -->
+    <section id="tab-about" class="tab-panel {% if active_tab == 'about' %}active{% endif %}" role="tabpanel">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Architecture &amp; Known Limitations</h1>
+          <p class="page-sub">End-to-end static feature pipeline, backend lowering status, and methodological boundaries.</p>
+        </div>
+      </div>
+
+      <div class="stack-16">
+        <div class="card">
+          <h3 class="card-title">Pipeline Architecture</h3>
+          <svg class="svg-chart" viewBox="0 0 960 220" role="img" aria-label="Pipeline diagram from Source to MLIR or QASM to Features to Random Forest to Target to Backend">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-subtle)"/>
+              </marker>
+            </defs>
+
+            <!-- 1. Source -->
+            <rect x="14" y="65" width="120" height="84" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+            <text x="74" y="98" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Source</text>
+            <text x="74" y="118" text-anchor="middle" fill="var(--text-muted)" font-size="11">.cpp / .cc / .c</text>
+            <text x="74" y="134" text-anchor="middle" fill="var(--text-muted)" font-size="11">.qasm</text>
+
+            <!-- Split arrows to MLIR / QASM -->
+            <path d="M 134 90 L 178 62" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+            <path d="M 134 124 L 178 152" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+            <!-- 2. MLIR / QASM -->
+            <rect x="182" y="24" width="146" height="68" rx="10" fill="var(--cpu-bg)" stroke="var(--cpu-border)"/>
+            <text x="255" y="51" text-anchor="middle" fill="var(--cpu)" font-size="13" font-weight="700">MLIR (LLVM)</text>
+            <text x="255" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="10">clang++ &rarr; opt &rarr; mlir-translate</text>
+
+            <rect x="182" y="122" width="146" height="68" rx="10" fill="var(--quantum-bg)" stroke="var(--quantum-border)"/>
+            <text x="255" y="149" text-anchor="middle" fill="var(--quantum)" font-size="13" font-weight="700">OpenQASM</text>
+            <text x="255" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="10">Qiskit circuit + regex parser</text>
+
+            <path d="M 328 58 L 372 95" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+            <path d="M 328 156 L 372 119" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+            <!-- 3. Features -->
+            <rect x="376" y="54" width="148" height="106" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+            <text x="450" y="80" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">5 Static Features</text>
+            <text x="450" y="99" text-anchor="middle" fill="var(--text-muted)" font-size="10">input_size · operation_count</text>
+            <text x="450" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="10">loop_count · branch_count</text>
+            <text x="450" y="129" text-anchor="middle" fill="var(--text-muted)" font-size="10">memory_usage_mb</text>
+            <text x="450" y="146" text-anchor="middle" fill="var(--warn)" font-size="10">+ extraction confidence</text>
+
+            <path d="M 524 107 L 558 107" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+            <!-- 4. Random Forest -->
+            <rect x="562" y="65" width="132" height="84" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+            <text x="628" y="97" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Random Forest</text>
+            <text x="628" y="115" text-anchor="middle" fill="var(--text-muted)" font-size="10">Class probabilities</text>
+            <text x="628" y="131" text-anchor="middle" fill="var(--text-muted)" font-size="10">+ TreeSHAP values</text>
+
+            <path d="M 694 107 L 728 107" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+            <!-- 5. Target -->
+            <rect x="732" y="65" width="90" height="84" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+            <text x="777" y="95" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Target</text>
+            <text x="777" y="114" text-anchor="middle" fill="var(--cpu)" font-size="11" font-weight="600">CPU</text>
+            <text x="777" y="128" text-anchor="middle" fill="var(--gpu)" font-size="11" font-weight="600">GPU</text>
+            <text x="777" y="142" text-anchor="middle" fill="var(--quantum)" font-size="11" font-weight="600">Quantum</text>
+
+            <path d="M 822 107 L 852 107" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+            <!-- 6. Backend -->
+            <rect x="856" y="28" width="94" height="48" rx="8" fill="var(--cpu-bg)" stroke="var(--cpu-border)"/>
+            <text x="903" y="50" text-anchor="middle" fill="var(--cpu)" font-size="11" font-weight="700">Real LLVM</text>
+            <text x="903" y="65" text-anchor="middle" fill="var(--text-muted)" font-size="9">clang -O0 run</text>
+
+            <rect x="856" y="84" width="94" height="48" rx="8" fill="var(--gpu-bg)" stroke="var(--gpu-border)"/>
+            <text x="903" y="106" text-anchor="middle" fill="var(--gpu)" font-size="11" font-weight="700">CUDA</text>
+            <text x="903" y="121" text-anchor="middle" fill="var(--text-muted)" font-size="9">AST + CuPy NVRTC</text>
+
+            <rect x="856" y="140" width="94" height="48" rx="8" fill="var(--quantum-bg)" stroke="var(--quantum-border)"/>
+            <text x="903" y="162" text-anchor="middle" fill="var(--quantum)" font-size="11" font-weight="700">OpenQASM</text>
+            <text x="903" y="177" text-anchor="middle" fill="var(--text-muted)" font-size="9">Aer simulator</text>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3 class="card-title">1. GPU Backend Execution Scope</h3>
+            <p class="muted" style="margin: 0;">Recognized kernels (<span class="mono">matmul</span>, 1D <span class="mono">stencil</span>) and race-free data-parallel C++ <span class="mono">for</span>-loops (auto-lowered via Clang AST) compile and execute on the local GPU via CuPy NVRTC. Code with <span class="mono">while</span> loops or loop-carried dependencies (<span class="mono">bfs</span>, <span class="mono">insertion_sort</span>, <span class="mono">floyd_warshall</span>) falls back to an uncompiled <span class="mono">.gpu.cu</span> skeleton template.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-title">2. Data-Dependent Code Gets Unreliable Features</h3>
+            <p class="muted" style="margin: 0;">Loops whose bounds depend on runtime data (such as <span class="mono">bfs.cpp</span> and <span class="mono">insertion_sort.cpp</span>) fall back to default trip counts in the MLIR LLVM-dialect CFG pass and are flagged <span class="chip chip-danger">low / UNRELIABLE</span>.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-title">3. End-to-End Agreement Below Majority Baseline</h3>
+            <p class="muted" style="margin: 0;">On the 8-kernel T4 benchmark, model agreement with end-to-end measured winners is <strong>43.5%</strong>, which is below the <strong>64.5%</strong> always-CPU majority baseline (kernel-only agreement is 68.8% vs 60.9%).</p>
+          </div>
+          <div class="card">
+            <h3 class="card-title">4. Dataset Profiled on One Device per Workload</h3>
+            <p class="muted" style="margin: 0;">Training labels (<span class="mono">execution_target</span>) record where each sample was originally profiled, not a cross-device speedup comparison. Outputs are <strong>profiled-device recommendations</strong>, not proven optimal targets.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">5. Future Work: Multi-Device Relabelling</h3>
+          <p class="muted" style="margin: 0;">Future work is relabelling the dataset by timing every workload at identical input sizes on every target device (CPU, GPU with host&harr;device transfers, and QPU/simulator including queue and transpilation), dropping ties, and evaluating with group cross-validation keyed by <span class="mono">workload</span>.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Output is a <b>recommended</b> execution target from static features — not a proven optimal target.</span>
+    <span>Local-only analytics UI · Port 5001</span>
+  </footer>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

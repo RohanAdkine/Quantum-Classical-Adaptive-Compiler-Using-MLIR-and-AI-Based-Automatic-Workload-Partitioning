@@ -1,0 +1,39 @@
+{
+  "excluded_misrouted_fraction": 0.038,
+  "batches": 300,
+  "batch_size": 50,
+  "assumptions": {
+    "cpu_slots": 8,
+    "gpu_slots": 2,
+    "qpu_slots": 1,
+    "cpu_mem": 16384,
+    "gpu_mem": 8192,
+    "qpu_mem": 1024
+  },
+  "policies": {
+    "FIFO": {
+      "makespan_ms_mean": 23217.86,
+      "utilisation_mean": 0.1425,
+      "makespan_change_vs_FIFO_pct": 0.0,
+      "change_95ci_pct": 0.0
+    },
+    "RR": {
+      "makespan_ms_mean": 23460.433,
+      "utilisation_mean": 0.1354,
+      "makespan_change_vs_FIFO_pct": 1.04,
+      "change_95ci_pct": 2.09
+    },
+    "SJF": {
+      "makespan_ms_mean": 23244.039,
+      "utilisation_mean": 0.1396,
+      "makespan_change_vs_FIFO_pct": 0.11,
+      "change_95ci_pct": 0.95
+    },
+    "LPT": {
+      "makespan_ms_mean": 22811.393,
+      "utilisation_mean": 0.1455,
+      "makespan_change_vs_FIFO_pct": -1.75,
+      "change_95ci_pct": 1.66
+    }
+  }
+}

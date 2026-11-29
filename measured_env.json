@@ -1,0 +1,15 @@
+{
+  "dry_run": false,
+  "have_gpu": true,
+  "python": "3.13.16",
+  "numpy": "2.4.6",
+  "scipy": "1.16.3",
+  "cpu_count": 2,
+  "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "gpu": "Tesla T4",
+  "cupy": "14.0.1",
+  "cuda_runtime": 13000,
+  "margin": 0.2,
+  "float_dtype": "float32",
+  "stencil_steps": 50
+}
