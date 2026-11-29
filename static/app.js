@@ -41,7 +41,10 @@
       }
     });
   });
-  if (window.location.hash) {
+  var serverTab = document.body ? document.body.getAttribute("data-active-tab") : "analyse";
+  if (serverTab && serverTab !== "analyse" && document.getElementById("tab-" + serverTab)) {
+    activateTab(serverTab);
+  } else if (window.location.hash) {
     var h = window.location.hash.slice(1);
     if (document.getElementById("tab-" + h)) {
       activateTab(h);

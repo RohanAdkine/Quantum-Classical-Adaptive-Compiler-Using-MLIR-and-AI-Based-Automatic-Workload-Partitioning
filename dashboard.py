@@ -20,6 +20,7 @@ from flask import Flask, abort, render_template, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 from compile_and_recommend import MODEL, run_pipeline
+from hybrid_pipeline import run_hybrid, run_hybrid_source
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -480,6 +481,99 @@ def _available_samples():
     return [s for s in SAMPLE_PROGRAMS if os.path.isfile(os.path.join(prog_dir, s["name"]))]
 
 
+def _list_hybrid_examples():
+    hdir = os.path.join(BASE_DIR, "programs", "hybrid")
+    if not os.path.isdir(hdir):
+        return []
+    files = sorted(f for f in os.listdir(hdir) if f.endswith(".hybrid.cpp"))
+    return [{"name": f, "relpath": os.path.join("programs", "hybrid", f)} for f in files]
+
+
+def _build_hybrid_view(res):
+    """Prepare SVG task graph geometry + timeline table view model for Hybrid tab."""
+    pl = res["placement"]
+    ex = res.get("execution")
+    ex_map = {t["segment"]: t for t in ex["hybrid"]["timeline"]} if ex else {}
+
+    placements = pl["placements"]
+    node_w, node_h, gap = 210, 86, 90
+    pad_x, pad_y = 24, 24
+    nodes = []
+    pos_by_name = {}
+    for idx, p in enumerate(placements):
+        x = pad_x + idx * (node_w + gap)
+        y = pad_y
+        dev = p["assigned_device"]
+        tone = dev.lower()
+        t_info = ex_map.get(p["segment"])
+        actual_dev = t_info["actual_device"] if t_info else None
+        nodes.append({
+            "name": p["segment"],
+            "kind": p["kind"],
+            "repeat": p["repeat"],
+            "device": dev,
+            "tone": tone,
+            "actual_device": actual_dev,
+            "est_ms": p["estimated_total_ms"],
+            "wall_ms": t_info["measured_wall_ms"] if t_info else None,
+            "x": x,
+            "y": y,
+            "w": node_w,
+            "h": node_h,
+        })
+        pos_by_name[p["segment"]] = (x, y)
+
+    edges = []
+    for e in pl.get("edge_transfers", []):
+        if e["src"] not in pos_by_name or e["dst"] not in pos_by_name:
+            continue
+        x1, y1 = pos_by_name[e["src"]]
+        x2, y2 = pos_by_name[e["dst"]]
+        sx, sy = x1 + node_w, y1 + node_h // 2
+        dx, dy = x2, y2 + node_h // 2
+        edges.append({
+            "x1": sx,
+            "y1": sy,
+            "x2": dx,
+            "y2": dy,
+            "mx": (sx + dx) // 2,
+            "my": sy - 10,
+            "label": f"{e['item']} ({e['nbytes']} B)",
+            "ms_label": f"{e['total_transfer_ms']:.3f} ms",
+        })
+
+    svg_w = max(480, pad_x * 2 + len(nodes) * node_w + max(0, len(nodes) - 1) * gap)
+    svg_h = pad_y * 2 + node_h + 18
+
+    timeline_rows = []
+    for p in placements:
+        t_info = ex_map.get(p["segment"])
+        timeline_rows.append({
+            **p,
+            "tone": p["assigned_device"].lower(),
+            "rf_tone": p["rf_recommended_target"].lower(),
+            "actual_device": t_info["actual_device"] if t_info else None,
+            "actual_tone": t_info["actual_device"].lower() if t_info else None,
+            "measured_wall_ms": t_info["measured_wall_ms"] if t_info else None,
+            "fallback": t_info["fallback"] if t_info else False,
+            "fallback_reason": t_info["fallback_reason"] if t_info else "",
+            "status": t_info["status"] if t_info else "PLANNED",
+            "counts_top5": t_info.get("counts_top5") if t_info else None,
+        })
+
+    return {
+        "source": res["source"],
+        "algorithm": pl["algorithm"],
+        "svg_w": svg_w,
+        "svg_h": svg_h,
+        "nodes": nodes,
+        "edges": edges,
+        "rows": timeline_rows,
+        "placement": pl,
+        "execution": ex,
+    }
+
+
 @app.route("/sample/<path:filename>", methods=["GET"])
 def sample_file(filename):
     """Serve whitelisted read-only sample inputs from programs/ for one-click loading."""
@@ -498,6 +592,8 @@ def index():
     benchmark = _load_benchmark()
     scheduling = _load_scheduling()
     samples = _available_samples()
+    hybrid_examples = _list_hybrid_examples()
+    dash_port = int(os.environ.get("PORT_DASH", 5003))
 
     ctx = {
         "active_tab": "analyse",
@@ -509,11 +605,16 @@ def index():
         "benchmark": benchmark,
         "scheduling": scheduling,
         "samples": samples,
+        "hybrid_examples": hybrid_examples,
+        "selected_hybrid": hybrid_examples[0]["name"] if hybrid_examples else "",
+        "hybrid_result": None,
+        "hybrid_error": None,
+        "dash_port": dash_port,
     }
 
     if request.method == "GET":
         tab = request.args.get("tab", "analyse")
-        if tab in ("analyse", "experiments", "benchmark", "scheduling", "about"):
+        if tab in ("analyse", "experiments", "benchmark", "scheduling", "hybrid", "about"):
             ctx["active_tab"] = tab
         return render_template("index.html", **ctx)
 
@@ -543,5 +644,67 @@ def index():
     return render_template("index.html", **ctx)
 
 
+@app.route("/hybrid", methods=["GET", "POST"])
+def hybrid_tab():
+    experiments = _load_experiments()
+    benchmark = _load_benchmark()
+    scheduling = _load_scheduling()
+    samples = _available_samples()
+    hybrid_examples = _list_hybrid_examples()
+    dash_port = int(os.environ.get("PORT_DASH", 5003))
+
+    ctx = {
+        "active_tab": "hybrid",
+        "error": None,
+        "result": None,
+        "last_defs": "",
+        "last_run": False,
+        "experiments": experiments,
+        "benchmark": benchmark,
+        "scheduling": scheduling,
+        "samples": samples,
+        "hybrid_examples": hybrid_examples,
+        "selected_hybrid": hybrid_examples[0]["name"] if hybrid_examples else "",
+        "hybrid_result": None,
+        "hybrid_error": None,
+        "dash_port": dash_port,
+    }
+
+    if request.method == "GET":
+        return render_template("index.html", **ctx)
+
+    execute = request.form.get("action") == "execute"
+    allow_gpu = not bool(request.form.get("no_gpu"))
+    chosen_example = request.form.get("hybrid_example", "").strip()
+    ctx["selected_hybrid"] = chosen_example
+    upload = request.files.get("hybrid_src")
+
+    try:
+        tmp = tempfile.mkdtemp(prefix="dash_hyb_")
+        if upload and upload.filename:
+            text = upload.read().decode("utf-8", errors="replace")
+            res = run_hybrid_source(
+                text,
+                base_dir=os.path.join(BASE_DIR, "programs", "hybrid"),
+                execute=execute,
+                allow_gpu=allow_gpu,
+                outdir=tmp,
+            )
+            res["source"] = upload.filename
+        else:
+            allowed_ex = {e["name"]: e["relpath"] for e in hybrid_examples}
+            if chosen_example not in allowed_ex:
+                raise ValueError(f"Unknown hybrid example '{chosen_example}'")
+            ex_path = os.path.join(BASE_DIR, allowed_ex[chosen_example])
+            res = run_hybrid(ex_path, execute=execute, allow_gpu=allow_gpu, outdir=tmp)
+        ctx["hybrid_result"] = _build_hybrid_view(res)
+    except Exception as exc:
+        ctx["hybrid_error"] = str(exc)[:600]
+        return render_template("index.html", **ctx), 400
+
+    return render_template("index.html", **ctx)
+
+
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5001)
+    port = int(os.environ.get("PORT_DASH", 5003))
+    app.run(host="127.0.0.1", port=port)
