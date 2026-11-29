@@ -1,8 +1,23 @@
 # Quantum-Classical-Adaptive-Compiler-Using-MLIR-and-AI-Based-Automatic-Workload-Partitioning
 
-An **MLIR- and OpenQASM-based adaptive compiler prototype** that extracts static program features from C/C++ kernels and quantum circuits, predicts a **profiled-device execution target** (`CPU`, `GPU`, or `Quantum`) using a Random Forest classifier with **TreeSHAP** explanations, lowers and executes workloads on real backends (**LLVM**, **CuPy NVRTC CUDA**, and **Qiskit Aer**), and audits model recommendations against real cross-device benchmarks and batch scheduling simulations.
+An **MLIR- and OpenQASM-based adaptive compiler prototype** featuring both **single-program target recommendation** and **explicit multi-region hybrid partitioning** across **CPU (LLVM)**, **GPU (CuPy NVRTC / Clang-AST CUDA)**, and **Quantum (Qiskit Aer simulator)**.
 
-> **Important Framing:** Outputs are **profiled-device recommendations** from static features — **not proven optimal targets**. The training corpus profiles each workload on a single device (`execution_target`), not across every device at identical sizes (see [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md)).
+> **Important Framing:** All AI classifications and cost-model placements are **profiled-device recommendations** from static features and explicit cost assumptions — **not proven optimal targets**. The training dataset (`unified_cpu_gpu_quantum_dataset.xlsx`, 12,100 samples / 81 workloads) records where each benchmark was originally profiled rather than timing every workload across every device (see [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md)).
+
+---
+
+## What's New on `hybrid-partitioning`
+
+- **Multi-Region Hybrid Partitioning** ([HYBRID_README.md](HYBRID_README.md) · [hybrid_format.md](hybrid_format.md)):
+  - Explicit `// @region ... // @endregion` and `// @loop` parser (`hybrid_segmenter.py`) building a dependency DAG from `inputs`/`outputs`.
+  - Cost model (`hybrid_cost_model.py`) combining the Random Forest prior (`predict_prior`), interpolated `measured_results.csv` timings, analytic device models, and inter-device transfer costs (`ASSUMED` constants clearly labelled).
+  - Exhaustive (`<= 10` segments) / greedy placement optimizer (`hybrid_placement.py`) comparing **Hybrid** vs **All-CPU Baseline** and flagging disagreements with the Random Forest prior.
+  - Topological execution runner (`hybrid_runner.py`) with real in-memory NumPy + QASM `// @bind` parameter flow and automatic CPU fallback when GPU skeletons are emitted.
+  - Orchestrator & CLI (`hybrid_pipeline.py`) + 3 working examples in `programs/hybrid/`.
+- **6-Tab Analytics Dashboard (`dashboard.py`, port `5003`) & REST API (`app.py`, port `5002`)**:
+  - Added the **Hybrid** tab (`GET/POST /hybrid`) with an inline SVG task dependency graph, segment timeline table, Hybrid vs All-CPU totals, and assumed-constant disclosures.
+  - Added `POST /hybrid-plan` (plan-only JSON endpoint) to `app.py`.
+  - Configurable ports via `PORT_DASH` (default `5003`) and `PORT_API` (default `5002`) so this branch runs side-by-side with the baseline version.
 
 ---
 
@@ -11,181 +26,140 @@ An **MLIR- and OpenQASM-based adaptive compiler prototype** that extracts static
 ```mermaid
 flowchart LR
     subgraph Inputs["Source Inputs"]
-        CPP["C / C++ Kernel<br/>(.cpp, .cc, .c)"]
-        QASM["Quantum Circuit<br/>(.qasm OpenQASM 2/3)"]
+        SINGLE["Single File<br/>.cpp / .c / .qasm"]
+        HYB["Hybrid File<br/>.hybrid.cpp (@region / @loop)"]
     end
 
-    subgraph Frontends["Frontends & Static Analysis"]
-        MLIR["frontend.py<br/>clang++ -O0 → opt → mlir-translate<br/>(MLIR LLVM dialect)"]
-        FEAT_C["features.py<br/>CFG loops, trip counts,<br/>dynamic ops, branches, memory"]
-        FEAT_Q["qasm_features.py<br/>Qiskit parser + regex<br/>qubits, gates, depth, 2Q, statevector"]
+    subgraph Analysis["Segmentation, Frontends & Features"]
+        SEG["hybrid_segmenter.py<br/>Region Parser + Dependency DAG"]
+        MLIR["frontend.py + features.py<br/>clang++ -O0 → opt → mlir-translate<br/>(5 static MLIR features + confidence)"]
+        QASM["qasm_features.py<br/>Qiskit OpenQASM 2/3<br/>(qubits, gates, depth, 2Q, statevector)"]
     end
 
-    subgraph ML["ML Prediction & Explainability"]
-        RF["Random Forest Classifier<br/>(workload_partitioning_best_model.joblib)<br/>+ Extraction Reliability Gate"]
-        SHAP["TreeSHAP Explanations<br/>& Class Probabilities"]
+    subgraph Planning["ML Prior & Hybrid Placement"]
+        RF["Random Forest (12,100 samples)<br/>+ TreeSHAP Explanations"]
+        COST["hybrid_cost_model.py<br/>Measured Interpolation / Analytic + Transfer"]
+        OPT["hybrid_placement.py<br/>Exhaustive / Greedy vs All-CPU"]
     end
 
-    subgraph Backends["Target Backends (backends.py)"]
+    subgraph Backends["Real Execution Backends (backends.py + hybrid_runner.py)"]
         CPU["CPU: Real LLVM<br/>mlir-translate → clang++ -O0 → run"]
-        GPU["GPU: Real CUDA (RTX 3050 / GPU)<br/>CuPy NVRTC (matched + Clang-AST)<br/>or CUDA Skeleton Template"]
+        GPU["GPU: Real CUDA (RTX 3050)<br/>CuPy NVRTC (matmul, stencil, Clang-AST)<br/>or CPU fallback on skeleton"]
         QPU["Quantum: Real OpenQASM 3<br/>Qiskit AerSimulator (≤ 20 qubits)"]
     end
 
-    CPP --> MLIR --> FEAT_C --> RF
-    QASM --> FEAT_Q --> RF
-    RF --> SHAP
-    RF --> CPU
-    RF --> GPU
-    RF --> QPU
+    SINGLE --> MLIR
+    SINGLE --> QASM
+    HYB --> SEG --> MLIR
+    SEG --> QASM
+    MLIR --> RF
+    QASM --> RF
+    RF --> COST --> OPT
+    OPT --> CPU
+    OPT --> GPU
+    OPT --> QPU
 ```
 
-### End-to-End Pipeline Flow
-1. **C/C++ Lowering (`frontend.py` & `features.py`)**:
-   - Compiles C/C++ (`extern "C" void kernel()`) with `clang++ -O0 -Xclang -disable-O0-optnone -S -emit-llvm` (passing `-D` preprocessor defines), cleans SSA IR via `opt -passes=mem2reg,instcombine,simplifycfg`, and imports it into **MLIR's `llvm` dialect** via `mlir-translate --import-llvm`.
-   - Extracts the 5 classifier features (`input_size`, `operation_count`, `loop_count`, `branch_count`, `memory_usage_mb`) using DFS natural-loop detection (`find_loops`), constant-bound trip counting (`_trip_count`), and filtering of loop-control / address arithmetic (`_control_ops`, `_address_ops`).
-   - Data-dependent `while` or pointer-indexed loops (e.g., `bfs.cpp`, `insertion_sort.cpp`) fall back to `default_trip = input_size` and are flagged **`low` / `UNRELIABLE`**.
-2. **OpenQASM Lowering (`qasm_features.py`)**:
-   - Parses OpenQASM 2/3 circuits with Qiskit (`QuantumCircuit.from_qasm_str` / `qasm3.loads`) and maps:
-     - `input_size` = declared qubits
-     - `operation_count` = gate count (excluding `measure`, `barrier`, `reset`, `delay`)
-     - `loop_count` = circuit depth
-     - `branch_count` = two-qubit entangling gates (3+ qubit gates trigger **`medium` / `CAUTION`**)
-     - `memory_usage_mb` = assumed full statevector footprint ($2^n \times 16\text{ bytes} / 2^{20}$)
-3. **ML Classification & TreeSHAP (`model/workload_partitioning_best_model.joblib`)**:
-   - **Model:** `Random Forest` (scikit-learn `1.6.1`), trained on `12,100` samples across `81` workloads (`workload` used strictly as the group-CV key, never as a feature).
-   - **Group-Aware Metrics:** Group-CV Accuracy `0.9027 ± 0.0831`, Macro-F1 `0.9041`, Train-split held-out test accuracy `0.8313`.
-   - **Explainability:** `shap.TreeExplainer` produces per-prediction feature contributions toward the recommended target.
-4. **Multi-Target Backends (`backends.py`)**:
-   - **CPU (`cpu_backend`, `REAL / LLVM`)**: Round-trips MLIR → LLVM IR (`mlir-translate --mlir-to-llvmir`), links with a `std::chrono` C++ timing driver via `clang++ -O0`, and executes locally.
-   - **GPU (`gpu_backend`, `REAL / CUDA` or `TEMPLATE / CUDA`)**:
-     - Executes recognized **dense `matmul`** and **1D 3-point `stencil`** kernels directly on NVIDIA GPU via **CuPy NVRTC (`cp.RawKernel`)** with CUDA-event kernel timing and end-to-end H2D+kernel+D2H timing.
-     - Automatically lowers general **race-free data-parallel C++ `for`-loops** via **Clang 18 JSON AST** (`clang++ -E -P` + `-Xclang -ast-dump=json`, verifying constant bounds and disjoint writes in `_analyse_parallel_body`) and executes them via `cupy.RawModule` (verified on `gemv`, `saxpy`, `transpose`).
-     - Safely falls back to an uncompiled `CUDA_SKELETON` (`status="TEMPLATE"`) for code with `while` loops or loop-carried dependencies (`bfs.cpp`, `insertion_sort.cpp`, `floyd_warshall.cpp`).
-   - **Quantum (`qpu_backend`, `REAL / OpenQASM`)**: Exports OpenQASM 3 (`.qasm3`) and simulates up to `20` qubits on `qiskit_aer.AerSimulator` (`1,024` shots).
-   - Cross-domain mismatches (`.cpp` predicted `Quantum` or `.qasm` predicted `CPU`/`GPU`) return `status="UNSUPPORTED"`.
-5. **Interfaces & Analytics UI**:
-   - **5-Tab Web Dashboard (`dashboard.py`, port `5001`)**: Offline-first Flask UI (no external CDNs, dark/light theme) featuring **Analyse** (drag-and-drop upload, SHAP chart, tabbed code/IR viewer), **Experiments** (`results_pipeline.csv`), **Benchmark (T4)** (`measured_env.json` + `measured_results.csv`), **Scheduling** (`scheduling_results_full.json` vs `scheduling_results_filtered.json`), and **About / Limitations**.
-   - **REST API (`app.py`, port `5000`)**: `GET /health`, `GET /model-info`, `POST /predict` (single & batch).
-   - **CLI (`compile_and_recommend.py`)**: Single-file end-to-end execution with `-D`, `--api`, `--force-target`, and `--no-exec`.
-
 ---
 
-## Project Structure
+## Module Overview
 
-| File / Folder | Purpose |
+| File / Folder | Role |
 |---|---|
-| `frontend.py` | C/C++ → LLVM IR → MLIR (LLVM dialect) compilation & round-trip helpers |
-| `features.py` | MLIR LLVM-dialect parser, CFG loop/trip-count solver, 5 static features + confidence |
-| `qasm_features.py` | OpenQASM 2/3 Qiskit + regex feature extractor |
-| `compile_and_recommend.py` | Unified pipeline orchestrator and CLI |
-| `backends.py` | CPU (`LLVM`), GPU (`CuPy NVRTC` + Clang-AST auto-CUDA / `CUDA_SKELETON`), and QPU (`Qiskit Aer`) backends |
-| `app.py` | Flask REST prediction microservice (`:5000`) |
-| `dashboard.py`, `templates/`, `static/` | 5-tab Analytics Web Dashboard (`:5001`) with TreeSHAP & benchmark/scheduling views |
-| `model/workload_partitioning_best_model.joblib` | Trained Random Forest model artifact |
-| `programs/` | Sample C++ (`matmul.cpp`, `stencil.cpp`, `bfs.cpp`, `insertion_sort.cpp`) & OpenQASM (`ghz_5.qasm`, `qft_8.qasm`, `layered_10x20.qasm`) inputs |
-| `run_experiments.py` | Runs the 15-case sample suite and writes `results_pipeline.csv` |
-| `step9_benchmark.py` & `compare_with_model.py` | Real CPU vs GPU benchmark harness (8 kernels, 68 points) and model agreement evaluator |
-| `scheduling_sim.py` | Batch scheduling simulator (`FIFO`, `RR`, `SJF`, `LPT`) producing `scheduling_results_*.json` |
-| `test_pipeline.py`, `test_dashboard.py`, `test_api.py` | Automated verification suites |
-| `BENCHMARK_PROTOCOL.md` | Protocol for full multi-device relabelling |
-| `Quantum_Classical_Adaptive_Compiler_Presentation.pptx` | 20-slide project presentation with live screenshots and executed outputs |
+| `frontend.py`, `features.py`, `qasm_features.py` | C/C++ → LLVM-dialect MLIR & OpenQASM 2/3 static feature extractors + `high`/`medium`/`low` extraction confidence |
+| `backends.py` | Real LLVM CPU execution, CuPy NVRTC + Clang-AST GPU execution (with `CUDA_SKELETON` fallback), and Qiskit Aer QPU simulation |
+| `compile_and_recommend.py` | Single-file CLI & `run_pipeline()` orchestrator |
+| `hybrid_format.md` | Grammar specification for `@region`, `@endregion`, `@loop`, `inputs`/`outputs`, `device_hint`, and `// @bind` |
+| `hybrid_segmenter.py` | Line-numbered hybrid parser, DAG builder + cycle detector, and per-segment feature extraction |
+| `hybrid_cost_model.py` | `ASSUMED` vs `MEASURED` cost constants, `measured_results.csv` interpolation, Random Forest prior, and transfer latency model |
+| `hybrid_placement.py` | Exhaustive/greedy placement optimizer, all-CPU baseline evaluator, and RF disagreement reporter |
+| `hybrid_runner.py` | Topological execution across `cpu_backend`, `gpu_backend` (with CPU fallback), and `qpu_backend`, passing live NumPy/QASM parameters |
+| `hybrid_pipeline.py` | `run_hybrid()`, `run_hybrid_source()`, and CLI (`--execute`, `--force-device`, `--no-gpu`, `--json`) |
+| `app.py` | Flask REST API (`:5002`): `/health`, `/model-info`, `/predict`, and `/hybrid-plan` |
+| `dashboard.py`, `templates/`, `static/` | 6-tab offline-first Analytics Dashboard (`:5003`): **Analyse**, **Experiments**, **Benchmark (T4)**, **Scheduling**, **Hybrid**, **About / Limitations** |
+| `programs/hybrid/` | Hybrid examples (`vqe_toy.hybrid.cpp`, `qaoa_maxcut.hybrid.cpp`, `qml_pipeline.hybrid.cpp`) + `circuits/*.qasm` |
+| `step9_benchmark.py`, `compare_with_model.py`, `scheduling_sim.py` | Empirical T4 CPU vs GPU benchmark (8 kernels, 68 points) and batch scheduling simulation (`FIFO`, `RR`, `SJF`, `LPT`) |
+| `test_hybrid.py`, `test_pipeline.py`, `test_dashboard.py`, `test_api.py` | Full automated verification suites |
 
 ---
 
-## Key Empirical Findings (Included in Dashboard & PPT)
+## Empirical & Hybrid Results
 
-- **Measured CPU vs GPU Benchmark (`measured_results.csv`, Tesla T4 + 2 vCPUs):**
-  - **End-to-End (`label_e2e`, 62 decided, 6 TIE excluded):** `43.5%` model agreement vs `64.5%` always-CPU majority baseline (host↔device PCIe transfers dominate memory-bound kernels).
-  - **Kernel-Only (`label_kernel`, 64 decided, 4 TIE excluded):** `68.8%` model agreement vs `60.9%` always-GPU majority baseline.
-- **Batch Scheduling Simulation (`scheduling_sim.py`, 300 batches × 50 jobs, assumed 8 CPU / 2 GPU / 1 QPU slots):**
-  - Filtering out 28 `tpacf_parboil` outlier rows (`execution_time_ms > 1e6`) drops mean makespan from `~116.3M ms` to `~23.2k ms`; no scheduling improvement over FIFO is claimed (`< 2%` difference, overlapping 95% CIs).
+### Hybrid Multi-Region Examples (`--execute`)
+| Program | Placement (Segments) | Est. Hybrid vs All-CPU | Measured Hybrid | Measured All-CPU | Measured Speedup |
+|---|---|---|---|---|---|
+| `programs/hybrid/vqe_toy.hybrid.cpp` (`@loop count=10`) | `prep` (`CPU`), `circuit` (`Quantum`), `optimize` (`CPU`) | `28.052 ms` vs `28.052 ms` | `2249.553 ms` | `1954.463 ms` | `0.87x` *(same placement; Aer variance)* |
+| `programs/hybrid/qaoa_maxcut.hybrid.cpp` | `graph_prep` (`CPU`), `qaoa_circuit` (`Quantum`), `cut_eval` (`CPU`) | `2.895 ms` vs `2.895 ms` | `295.129 ms` | `205.465 ms` | `0.70x` *(same placement; Aer variance)* |
+| `programs/hybrid/qml_pipeline.hybrid.cpp` (`512×512`) | `dense_transform` (`GPU` RTX 3050), `quantum_map` (`Quantum`), `classical_head` (`CPU`) | `4.050 ms` vs `20.941 ms` | `433.705 ms` | `1856.217 ms` | **`4.28x`** *(real GPU speedup vs CPU `-O0`)* |
+
+### Model & Benchmark Summary
+- **Deployed Random Forest (`model/workload_partitioning_best_model.joblib`):** `90.27% ± 8.31%` 5-fold group-CV accuracy (`0.9041` macro-F1) on single-device dataset labels (`12,100` samples, `81` workloads).
+- **Measured CPU vs GPU Benchmark (`measured_results.csv`, Tesla T4 + 2 vCPUs):** `43.5%` End-to-End agreement (vs `64.5%` always-CPU majority baseline) and `68.8%` Kernel-Only agreement (vs `60.9%` always-GPU baseline).
+- **Batch Scheduling (`scheduling_sim.py`):** Filtering 28 `tpacf_parboil` outliers (`> 1e6 ms`) reduces mean makespan from `~116.3M ms` to `~23.2k ms`; no scheduling improvement over FIFO is claimed (`< 2%` across policies).
 
 ---
 
 ## How to Run
 
-### 1. Prerequisites (Ubuntu / WSL2)
-Install LLVM/Clang/MLIR 18 and Python venv tools:
+### 1. Setup (Ubuntu / WSL2)
 ```bash
 sudo apt update
 sudo apt install -y clang-18 llvm-18 mlir-18-tools libmlir-18-dev python3-venv
-```
 
-Create and activate the Python virtual environment, then install dependencies:
-```bash
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+# Optional for real GPU execution on NVIDIA GPUs:
+# pip install cupy-cuda12x
 ```
-*(Optional for real GPU execution via CuPy NVRTC on an NVIDIA GPU: install `cupy-cuda12x` matching your CUDA driver.)*
-
-If LLVM 18 binaries are not on your default `PATH`, export:
+If LLVM 18 is not on `PATH`:
 ```bash
 export LLVM_BIN=/usr/lib/llvm-18/bin
 ```
 
----
-
-### 2. Run the Interactive Web Dashboard (Port `5001`)
+### 2. Run the 6-Tab Web Dashboard (Port `5003`)
 ```bash
 source venv/bin/activate
 python dashboard.py
 ```
-Open **http://127.0.0.1:5001** in your browser.
-- **Analyse tab:** Drop a `.cpp`/`.c`/`.qasm` file (or click a sample pill such as `matmul.cpp (N=64)`, `stencil.cpp (N=1024 T=50)`, `bfs.cpp (N=64)`, `ghz_5.qasm`), optionally add preprocessor defines (`N=128`), and click **Analyse**.
-- **Experiments / Benchmark (T4) / Scheduling / About tabs:** Explore recorded runs, T4 agreement grids, scheduling simulations, and architecture/limitations.
+Open **http://127.0.0.1:5003** (override port with `PORT_DASH=5005 python dashboard.py`).
+- Use the **Hybrid** tab (`http://127.0.0.1:5003/#hybrid`) to pick `programs/hybrid/*` examples or upload a `.hybrid.cpp` file and click **Plan** or **Plan + Execute**.
+- Use the **Analyse** tab for single `.cpp`/`.c`/`.qasm` files.
 
----
-
-### 3. Run the CLI Pipeline
+### 3. Run the Hybrid CLI
 ```bash
 source venv/bin/activate
 
-# CPU (LLVM) execution
+# Plan + execute hybrid examples
+python hybrid_pipeline.py programs/hybrid/vqe_toy.hybrid.cpp --execute
+python hybrid_pipeline.py programs/hybrid/qaoa_maxcut.hybrid.cpp --execute
+python hybrid_pipeline.py programs/hybrid/qml_pipeline.hybrid.cpp --execute --json hybrid_result.json
+
+# Plan-only or override device / disable GPU
+python hybrid_pipeline.py programs/hybrid/qml_pipeline.hybrid.cpp --no-gpu
+python hybrid_pipeline.py programs/hybrid/vqe_toy.hybrid.cpp --force-device prep=gpu
+```
+
+### 4. Run the Single-Program CLI
+```bash
+source venv/bin/activate
 python compile_and_recommend.py programs/matmul.cpp -D N=64
-
-# GPU (CUDA via CuPy NVRTC if GPU+CuPy available, else template)
 python compile_and_recommend.py programs/matmul.cpp -D N=128
-python compile_and_recommend.py programs/stencil.cpp -D N=1024 -D T=50
-
-# Quantum (OpenQASM 3 + Qiskit Aer simulator)
 python compile_and_recommend.py programs/ghz_5.qasm
-
-# Force CPU execution for data-dependent / non-parallel C++ kernels
 python compile_and_recommend.py programs/bfs.cpp -D N=64 --force-target CPU
 ```
 
----
-
-### 4. Run the Prediction REST API (Port `5000`)
+### 5. Run the REST API (Port `5002`)
 ```bash
 source venv/bin/activate
 MODEL_PATH=model/workload_partitioning_best_model.joblib python app.py
 ```
-Example request:
-```bash
-curl -X POST http://127.0.0.1:5000/predict \
-  -H "Content-Type: application/json" \
-  -d '{"input_size": 1024, "operation_count": 50000, "loop_count": 4, "branch_count": 2, "memory_usage_mb": 64}'
-```
-
----
-
-### 5. Run Experiments, Benchmark Comparison & Scheduling
-```bash
-source venv/bin/activate
-python run_experiments.py
-python compare_with_model.py --csv measured_results.csv
-python compare_with_model.py --csv measured_results.csv --label kernel
-python scheduling_sim.py --data unified_cpu_gpu_quantum_dataset.xlsx
-```
-
----
+Endpoints: `GET /health`, `GET /model-info`, `POST /predict`, and `POST /hybrid-plan` (`{"source": "..."}`). Override port with `PORT_API`.
 
 ### 6. Run All Tests
 ```bash
 source venv/bin/activate
+python test_hybrid.py
 python test_pipeline.py
 python test_dashboard.py
 MODEL_PATH=model/workload_partitioning_best_model.joblib python test_api.py
@@ -194,17 +168,10 @@ MODEL_PATH=model/workload_partitioning_best_model.joblib python test_api.py
 ---
 
 ## Known Limitations
-1. **Single-device dataset labels:** `execution_target` reflects where each benchmark was originally profiled rather than a cross-device timing winner.
-2. **No single-file mixed C++/OpenQASM splitting:** Classical kernels are submitted as `.cpp`/`.c` and quantum circuits as `.qasm`.
-3. **Data-dependent control flow:** Static LLVM-dialect CFG analysis cannot recover runtime trip counts for `while`/CSR loops (`bfs.cpp`, `insertion_sort.cpp`) and flags them `UNRELIABLE`.
-4. **GPU lowering scope:** Matched kernels and race-free Clang-AST `for`-loops run on GPU via CuPy NVRTC; `while` loops and loop-carried dependencies remain uncompiled CUDA skeleton templates.
-5. **Quantum simulation limit:** Aer simulates up to `20` qubits locally; larger circuits export OpenQASM 3 without simulation.
-
----
-
-## Hybrid Multi-Region Partitioning (Extension)
-
-This copy (`~/mlir-project-hybrid`, branch `hybrid-partitioning`) adds explicit multi-region hybrid partitioning across `CPU`, `GPU`, and `Quantum` (`hybrid_segmenter.py`, `hybrid_cost_model.py`, `hybrid_placement.py`, `hybrid_runner.py`, `hybrid_pipeline.py`), a **Hybrid** dashboard tab (`:5003`), and `POST /hybrid-plan` (`:5002`). See [HYBRID_README.md](HYBRID_README.md) and [hybrid_format.md](hybrid_format.md) for details.
+1. **Explicit hybrid annotations required:** Regions (`// @region ... // @endregion`) and data flow (`inputs`/`outputs`) are declared explicitly; arbitrary unannotated mixed C++/QASM files are not auto-split.
+2. **Assumed cost constants & simulator QPU:** Analytic compute throughputs, PCIe bandwidth/latency, and QPU overhead are explicitly tagged `ASSUMED` in `hybrid_cost_model.py`, and quantum circuits run on the Qiskit Aer simulator (`<= 20` qubits) rather than physical QPU hardware.
+3. **Single-device dataset priors:** The Random Forest model predicts profiled-device recommendations rather than proven cross-device optimal targets.
+4. **Data-dependent & loop-carried C++ limits:** Runtime-bound `while`/CSR loops (`bfs.cpp`, `insertion_sort.cpp`) are flagged `UNRELIABLE` statically and fall back from GPU to CPU during execution.
 
 ---
 
