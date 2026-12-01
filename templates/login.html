@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Login — AI Workload Partitioning</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wp-theme");
+        document.documentElement.setAttribute("data-theme", saved || "light");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-inner">
+      <a href="/?tab=home" class="brand" style="text-decoration: none;">
+        <span class="brand-mark" aria-hidden="true">WP</span>
+        <span>AI Workload Partitioning</span>
+      </a>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <a href="/?tab=home" class="btn btn-secondary">Back to Dashboard</a>
+        <a href="/register" class="btn btn-primary" style="padding: 6px 12px; font-size: 12px; text-decoration: none;">Register</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width: 460px; padding-top: 48px;">
+    <div class="card stack-16">
+      <div>
+        <h1 class="page-title" style="font-size: 22px;">Sign in to your workspace</h1>
+        <p class="page-sub">Every single-file and hybrid test you run will be saved to your account history.</p>
+      </div>
+
+      {% if error %}
+      <div class="alert alert-danger" role="alert">
+        <div class="alert-body">{{ error }}</div>
+      </div>
+      {% endif %}
+
+      <form method="post" action="/login" class="stack-16">
+        <div class="field">
+          <label for="identifier">Username or Email</label>
+          <input id="identifier" name="identifier" class="input" value="{{ identifier or '' }}" placeholder="rohan or rohan@example.com" required autofocus>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" type="password" name="password" class="input" placeholder="Enter password" required>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%;">Sign In</button>
+      </form>
+
+      <div class="subtle" style="font-size: 13px; text-align: center;">
+        New here? <a href="/register" style="font-weight: 600;">Create an account</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

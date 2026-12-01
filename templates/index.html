@@ -15,7 +15,7 @@
   </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body data-active-tab="{{ active_tab }}">
+<body data-active-tab="{{ active_tab }}" data-has-post="{{ '1' if (result or error or hybrid_result or hybrid_error) else '0' }}">
   <header class="navbar">
     <div class="navbar-inner">
       <div class="brand">
@@ -23,6 +23,7 @@
         <span>AI Workload Partitioning</span>
       </div>
       <nav class="nav-tabs" role="tablist" aria-label="Dashboard sections">
+        <button type="button" class="tab-btn {% if active_tab == 'home' %}active{% endif %}" role="tab" data-tab="home" aria-selected="{{ 'true' if active_tab == 'home' else 'false' }}">Home</button>
         <button type="button" class="tab-btn {% if active_tab == 'analyse' %}active{% endif %}" role="tab" data-tab="analyse" aria-selected="{{ 'true' if active_tab == 'analyse' else 'false' }}">Analyse</button>
         <button type="button" class="tab-btn {% if active_tab == 'experiments' %}active{% endif %}" role="tab" data-tab="experiments" aria-selected="{{ 'true' if active_tab == 'experiments' else 'false' }}">Experiments</button>
         <button type="button" class="tab-btn {% if active_tab == 'benchmark' %}active{% endif %}" role="tab" data-tab="benchmark" aria-selected="{{ 'true' if active_tab == 'benchmark' else 'false' }}">Benchmark (T4)</button>
@@ -30,14 +31,145 @@
         <button type="button" class="tab-btn {% if active_tab == 'hybrid' %}active{% endif %}" role="tab" data-tab="hybrid" aria-selected="{{ 'true' if active_tab == 'hybrid' else 'false' }}">Hybrid</button>
         <button type="button" class="tab-btn {% if active_tab == 'about' %}active{% endif %}" role="tab" data-tab="about" aria-selected="{{ 'true' if active_tab == 'about' else 'false' }}">About / Limitations</button>
       </nav>
-      <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle dark or light theme">
-        <span id="theme-icon" aria-hidden="true">◐</span>
-        <span id="theme-label">Theme</span>
-      </button>
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        {% if current_user %}
+        <span class="chip chip-ok" title="Signed in as {{ current_user.email }}">@{{ current_user.username }}</span>
+        <form method="post" action="/logout" style="display: inline;">
+          <button type="submit" class="btn btn-secondary">Logout</button>
+        </form>
+        {% else %}
+        <a href="/login" class="btn btn-secondary" style="text-decoration: none;">Login</a>
+        <a href="/register" class="btn btn-primary" style="padding: 6px 12px; font-size: 12px; text-decoration: none;">Register</a>
+        {% endif %}
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle dark or light theme">
+          <span id="theme-icon" aria-hidden="true">◐</span>
+          <span id="theme-label">Theme</span>
+        </button>
+      </div>
     </div>
   </header>
 
   <main class="container">
+    <!-- ==================== TAB 0: HOME ==================== -->
+    <section id="tab-home" class="tab-panel {% if active_tab == 'home' %}active{% endif %}" role="tabpanel">
+      <div class="stack-24">
+        <div class="card hero-card tone-gpu" style="padding: 28px;">
+          <div class="hero-main" style="max-width: 780px;">
+            <span class="chip chip-ok" style="width: fit-content;">MLIR · OpenQASM · Random Forest + TreeSHAP</span>
+            <h1 class="page-title" style="font-size: 26px; margin-top: 4px;">Quantum-Classical Adaptive Compiler &amp; Workload Partitioning</h1>
+            <p class="muted" style="margin: 0; font-size: 14px;">
+              This platform analyzes C/C++ kernels, OpenQASM quantum circuits, and multi-region <span class="mono">.hybrid.cpp</span> programs
+              before execution—extracting static structural features, predicting a <strong>profiled-device recommendation</strong>
+              (CPU, GPU, or Quantum) with TreeSHAP explanations, and lowering workloads onto real execution backends.
+            </p>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px;">
+              <button type="button" class="btn btn-primary" data-jump-tab="analyse">Analyse Single File</button>
+              <button type="button" class="btn btn-secondary" style="padding: 9px 16px; font-size: 13px;" data-jump-tab="hybrid">Run Hybrid Partitioner</button>
+              <button type="button" class="btn btn-secondary" style="padding: 9px 16px; font-size: 13px;" data-jump-tab="benchmark">View T4 Benchmark</button>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px; min-width: 220px;">
+            <div class="metric-card" style="padding: 12px 14px;">
+              <div class="subtle" style="font-size: 11px; font-weight: 600;">Training Dataset</div>
+              <div style="font-size: 18px; font-weight: 700;">12,100 samples · 81 workloads</div>
+            </div>
+            <div class="metric-card" style="padding: 12px 14px;">
+              <div class="subtle" style="font-size: 11px; font-weight: 600;">Classifier (5-Fold Group CV)</div>
+              <div style="font-size: 18px; font-weight: 700; color: var(--accent);">Random Forest · 90.3%</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="chip chip-cpu" style="margin-bottom: 10px;">CPU · Real LLVM</div>
+            <h3 class="card-title">C/C++ → MLIR → Native Binary</h3>
+            <p class="muted" style="margin: 0;">Lowers any <span class="mono">extern "C" void kernel()</span> via <span class="mono">clang++ -O0</span>, <span class="mono">opt</span>, and <span class="mono">mlir-translate</span>, extracts CFG loop/op features, and runs native LLVM binaries.</p>
+          </div>
+          <div class="card">
+            <div class="chip chip-gpu" style="margin-bottom: 10px;">GPU · CuPy NVRTC + Clang AST</div>
+            <h3 class="card-title">Real CUDA Execution &amp; Safe Fallback</h3>
+            <p class="muted" style="margin: 0;">Executes matched kernels (<span class="mono">matmul</span>, <span class="mono">stencil</span>) and race-free data-parallel <span class="mono">for</span>-loops on your NVIDIA GPU; dependent loops fall back honestly to a CUDA skeleton.</p>
+          </div>
+          <div class="card">
+            <div class="chip chip-quantum" style="margin-bottom: 10px;">Quantum · OpenQASM + Aer</div>
+            <h3 class="card-title">Qiskit Circuit Analysis &amp; Simulation</h3>
+            <p class="muted" style="margin: 0;">Parses OpenQASM 2/3 circuits, computes qubit/gate/depth/statevector features, exports OpenQASM 3, and runs up to 20 qubits on <span class="mono">AerSimulator</span>.</p>
+          </div>
+        </div>
+
+        <!-- Saved Test History -->
+        <div class="card">
+          <h3 class="card-title">
+            <span>My Saved Test History</span>
+            {% if current_user %}
+            <span class="chip chip-ok">{{ saved_runs|length }} saved run{{ '' if saved_runs|length == 1 else 's' }} for @{{ current_user.username }}</span>
+            {% else %}
+            <span class="chip chip-neutral">Guest mode</span>
+            {% endif %}
+          </h3>
+
+          {% if not current_user %}
+          <div class="alert alert-info" style="align-items: center; justify-content: space-between; flex-wrap: wrap;">
+            <div>
+              <div class="alert-title">Sign in to save every test you run</div>
+              <div class="alert-body">Logged-in users automatically save single-file (<span class="mono">Analyse</span>) and multi-region (<span class="mono">Hybrid</span>) test results, runtimes, and placements to their history.</div>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <a href="/login" class="btn btn-secondary" style="text-decoration: none;">Login</a>
+              <a href="/register" class="btn btn-primary" style="text-decoration: none;">Create Account</a>
+            </div>
+          </div>
+          {% elif not saved_runs %}
+          <div class="empty-state" style="padding: 24px 12px;">
+            <div style="font-weight: 600; margin-bottom: 6px;">No saved tests yet</div>
+            <div class="muted" style="margin-bottom: 12px;">Run a file in <strong>Analyse</strong> or <strong>Hybrid</strong> while signed in and it will appear here automatically.</div>
+            <button type="button" class="btn btn-primary" data-jump-tab="analyse">Run Your First Test</button>
+          </div>
+          {% else %}
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Mode</th>
+                  <th>Program</th>
+                  <th>Defines</th>
+                  <th>Target / Placement</th>
+                  <th>Confidence / Speedup</th>
+                  <th>Reliability</th>
+                  <th>Measured Runtime</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for run in saved_runs %}
+                <tr>
+                  <td class="mono subtle" style="font-size: 11px;">{{ run.created_at }}</td>
+                  <td><span class="chip {% if run.mode == 'hybrid' %}chip-quantum{% else %}chip-cpu{% endif %}">{{ run.mode }}</span></td>
+                  <td class="mono" style="font-weight: 600;">{{ run.program_name }}</td>
+                  <td class="mono muted">{{ run.defines }}</td>
+                  <td class="mono" style="font-size: 12px;">{{ run.target_summary }}</td>
+                  <td class="mono">{{ run.score_summary }}</td>
+                  <td>
+                    <span class="chip {% if 'UNRELIABLE' in run.reliability %}chip-danger{% elif 'CAUTION' in run.reliability %}chip-warn{% else %}chip-ok{% endif %}">{{ run.reliability }}</span>
+                  </td>
+                  <td class="mono">{{ run.runtime_summary }}</td>
+                  <td>
+                    <form method="post" action="/history/delete/{{ run.id }}" style="display: inline;">
+                      <button type="submit" class="btn btn-secondary" style="padding: 3px 8px; font-size: 11px;">Delete</button>
+                    </form>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== TAB 1: ANALYSE ==================== -->
     <section id="tab-analyse" class="tab-panel {% if active_tab == 'analyse' %}active{% endif %}" role="tabpanel">
       <div class="page-header">

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Register — AI Workload Partitioning</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wp-theme");
+        document.documentElement.setAttribute("data-theme", saved || "light");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-inner">
+      <a href="/?tab=home" class="brand" style="text-decoration: none;">
+        <span class="brand-mark" aria-hidden="true">WP</span>
+        <span>AI Workload Partitioning</span>
+      </a>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <a href="/?tab=home" class="btn btn-secondary">Back to Dashboard</a>
+        <a href="/login" class="btn btn-primary" style="padding: 6px 12px; font-size: 12px; text-decoration: none;">Login</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width: 480px; padding-top: 40px;">
+    <div class="card stack-16">
+      <div>
+        <h1 class="page-title" style="font-size: 22px;">Create an account</h1>
+        <p class="page-sub">Save and track your C++, OpenQASM, and Hybrid partitioning runs across sessions.</p>
+      </div>
+
+      {% if error %}
+      <div class="alert alert-danger" role="alert">
+        <div class="alert-body">{{ error }}</div>
+      </div>
+      {% endif %}
+
+      <form method="post" action="/register" class="stack-16">
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" name="username" class="input" value="{{ username or '' }}" placeholder="e.g. rohan_adkine" required autofocus>
+        </div>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" type="email" name="email" class="input" value="{{ email or '' }}" placeholder="rohan@example.com" required>
+        </div>
+        <div class="field">
+          <label for="password">Password (min 6 characters)</label>
+          <input id="password" type="password" name="password" class="input" minlength="6" required>
+        </div>
+        <div class="field">
+          <label for="confirm_password">Confirm Password</label>
+          <input id="confirm_password" type="password" name="confirm_password" class="input" minlength="6" required>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%;">Create Account</button>
+      </form>
+
+      <div class="subtle" style="font-size: 13px; text-align: center;">
+        Already have an account? <a href="/login" style="font-weight: 600;">Sign in</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
