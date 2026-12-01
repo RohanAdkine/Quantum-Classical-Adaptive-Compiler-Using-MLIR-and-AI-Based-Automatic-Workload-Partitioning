@@ -112,12 +112,26 @@ assert r_ok.status_code == 200 and "placement" in r_ok.json, r_ok.get_data(as_te
 assert ac.post("/hybrid-plan", json={}).status_code == 400
 assert ac.post("/hybrid-plan", json={"source": "// @region name=bad\n"}).status_code == 400
 
-dc = dash_app.test_client()
-assert dc.get("/hybrid").status_code == 200
-for ex_name in ("vqe_toy.hybrid.cpp", "qaoa_maxcut.hybrid.cpp", "qml_pipeline.hybrid.cpp"):
-    r_d = dc.post("/hybrid", data={"hybrid_example": ex_name, "action": "plan"})
-    assert r_d.status_code == 200 and "Task Dependency Graph" in r_d.get_data(as_text=True), ex_name
-r_bad = dc.post("/hybrid", data={"hybrid_src": (io.BytesIO(b"// @region name=oops\n"), "bad.hybrid.cpp"), "action": "plan"}, content_type="multipart/form-data")
-assert r_bad.status_code == 400
+import tempfile
+import user_store
+tmp_hdb = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
+user_store.DEFAULT_DB_PATH = tmp_hdb
+user_store.init_db(tmp_hdb)
+
+try:
+    dc = dash_app.test_client()
+    assert dc.get("/hybrid").status_code == 302
+    assert dc.post("/hybrid", data={"hybrid_example": "vqe_toy.hybrid.cpp", "action": "plan"}).status_code == 401
+    assert dc.post("/register", data={"username": "hyb_test", "email": "hyb@test.com", "password": "password123", "confirm_password": "password123"}).status_code == 302
+
+    assert dc.get("/hybrid").status_code == 200
+    for ex_name in ("vqe_toy.hybrid.cpp", "qaoa_maxcut.hybrid.cpp", "qml_pipeline.hybrid.cpp"):
+        r_d = dc.post("/hybrid", data={"hybrid_example": ex_name, "action": "plan"})
+        assert r_d.status_code == 200 and "Task Dependency Graph" in r_d.get_data(as_text=True), ex_name
+    r_bad = dc.post("/hybrid", data={"hybrid_src": (io.BytesIO(b"// @region name=oops\n"), "bad.hybrid.cpp"), "action": "plan"}, content_type="multipart/form-data")
+    assert r_bad.status_code == 400
+finally:
+    if os.path.exists(tmp_hdb):
+        os.unlink(tmp_hdb)
 print("ok  API (/hybrid-plan) & Dashboard (/hybrid) for all 3 examples")
 print("All hybrid tests passed.")

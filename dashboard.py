@@ -610,18 +610,6 @@ def _build_hybrid_view(res):
     }
 
 
-@app.route("/sample/<path:filename>", methods=["GET"])
-def sample_file(filename):
-    """Serve whitelisted read-only sample inputs from programs/ for one-click loading."""
-    allowed_names = {s["name"] for s in SAMPLE_PROGRAMS}
-    if filename not in allowed_names:
-        abort(404)
-    prog_dir = os.path.join(BASE_DIR, "programs")
-    if not os.path.isfile(os.path.join(prog_dir, filename)):
-        abort(404)
-    return send_from_directory(prog_dir, filename, as_attachment=False, mimetype="text/plain")
-
-
 def _current_user():
     uid = session.get("user_id")
     if not uid:
@@ -630,6 +618,30 @@ def _current_user():
     if user is None:
         session.pop("user_id", None)
     return user
+
+
+def _login_gate(message="Please sign in first to access the dashboard and upload files."):
+    """Return None if authenticated, else redirect (GET) or 401 login page (POST)."""
+    if _current_user() is not None:
+        return None
+    if request.method == "GET":
+        return redirect("/login")
+    return render_template("login.html", error=message, identifier=""), 401
+
+
+@app.route("/sample/<path:filename>", methods=["GET"])
+def sample_file(filename):
+    """Serve whitelisted read-only sample inputs from programs/ for one-click loading."""
+    gate = _login_gate()
+    if gate is not None:
+        return gate
+    allowed_names = {s["name"] for s in SAMPLE_PROGRAMS}
+    if filename not in allowed_names:
+        abort(404)
+    prog_dir = os.path.join(BASE_DIR, "programs")
+    if not os.path.isfile(os.path.join(prog_dir, filename)):
+        abort(404)
+    return send_from_directory(prog_dir, filename, as_attachment=False, mimetype="text/plain")
 
 
 def _base_context(active_tab="home"):
@@ -658,6 +670,8 @@ def _base_context(active_tab="home"):
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if _current_user() is not None and request.method == "GET":
+        return redirect("/?tab=home")
     if request.method == "GET":
         return render_template("login.html", error=None, identifier="")
     identifier = request.form.get("identifier", "")
@@ -671,6 +685,8 @@ def login():
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
+    if _current_user() is not None and request.method == "GET":
+        return redirect("/?tab=home")
     if request.method == "GET":
         return render_template("register.html", error=None, username="", email="")
     username = request.form.get("username", "")
@@ -689,11 +705,14 @@ def register():
 @app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
-    return redirect("/?tab=home")
+    return redirect("/login")
 
 
 @app.route("/history/delete/<int:run_id>", methods=["POST"])
 def history_delete(run_id):
+    gate = _login_gate()
+    if gate is not None:
+        return gate
     user = _current_user()
     if user:
         delete_user_run(user["id"], run_id)
@@ -702,6 +721,9 @@ def history_delete(run_id):
 
 @app.route("/", methods=["GET", "POST"])
 def index():
+    gate = _login_gate("Please sign in first before uploading or analysing files.")
+    if gate is not None:
+        return gate
     ctx = _base_context(active_tab="home")
 
     if request.method == "GET":
@@ -742,6 +764,9 @@ def index():
 
 @app.route("/hybrid", methods=["GET", "POST"])
 def hybrid_tab():
+    gate = _login_gate("Please sign in first before running hybrid partitioning.")
+    if gate is not None:
+        return gate
     ctx = _base_context(active_tab="hybrid")
 
     if request.method == "GET":

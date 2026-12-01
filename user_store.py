@@ -14,14 +14,14 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _USER_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
 
-def _connect(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path or DEFAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
+def init_db(db_path: Optional[str] = None) -> None:
     with _connect(db_path) as conn:
         conn.execute(
             """
@@ -62,7 +62,7 @@ def create_user(
     username: str,
     email: str,
     password: str,
-    db_path: str = DEFAULT_DB_PATH,
+    db_path: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     uname = (username or "").strip()
     mail = (email or "").strip().lower()
@@ -95,7 +95,7 @@ def create_user(
 def authenticate_user(
     identifier: str,
     password: str,
-    db_path: str = DEFAULT_DB_PATH,
+    db_path: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     ident = (identifier or "").strip()
     if not ident or not password:
@@ -115,7 +115,7 @@ def authenticate_user(
     }, None
 
 
-def get_user(user_id: int, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
+def get_user(user_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     with _connect(db_path) as conn:
         row = conn.execute(
             "SELECT id, username, email, created_at FROM users WHERE id = ?",
@@ -124,7 +124,7 @@ def get_user(user_id: int, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str,
     return dict(row) if row else None
 
 
-def save_single_run(user_id: int, result_view: Dict[str, Any], db_path: str = DEFAULT_DB_PATH) -> int:
+def save_single_run(user_id: int, result_view: Dict[str, Any], db_path: Optional[str] = None) -> int:
     """Persist a single-file Analyse result for a logged-in user."""
     target = f"{result_view['predicted_target']} → {result_view['backend_badge']['label']}"
     score = f"{result_view['confidence_pct']}% conf"
@@ -158,7 +158,7 @@ def save_single_run(user_id: int, result_view: Dict[str, Any], db_path: str = DE
         return int(cur.lastrowid)
 
 
-def save_hybrid_run(user_id: int, hybrid_view: Dict[str, Any], db_path: str = DEFAULT_DB_PATH) -> int:
+def save_hybrid_run(user_id: int, hybrid_view: Dict[str, Any], db_path: Optional[str] = None) -> int:
     """Persist a Hybrid tab Plan / Plan+Execute result for a logged-in user."""
     pl = hybrid_view["placement"]
     ex = hybrid_view.get("execution")
@@ -201,7 +201,7 @@ def save_hybrid_run(user_id: int, hybrid_view: Dict[str, Any], db_path: str = DE
         return int(cur.lastrowid)
 
 
-def list_user_runs(user_id: int, limit: int = 50, db_path: str = DEFAULT_DB_PATH) -> List[Dict[str, Any]]:
+def list_user_runs(user_id: int, limit: int = 50, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     with _connect(db_path) as conn:
         rows = conn.execute(
             """
@@ -224,7 +224,7 @@ def list_user_runs(user_id: int, limit: int = 50, db_path: str = DEFAULT_DB_PATH
     return out
 
 
-def delete_user_run(user_id: int, run_id: int, db_path: str = DEFAULT_DB_PATH) -> bool:
+def delete_user_run(user_id: int, run_id: int, db_path: Optional[str] = None) -> bool:
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM test_runs WHERE id = ? AND user_id = ?", (run_id, user_id))
         return cur.rowcount > 0
