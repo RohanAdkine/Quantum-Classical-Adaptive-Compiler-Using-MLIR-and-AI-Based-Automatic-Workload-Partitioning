@@ -20,7 +20,7 @@ import shap
 from flask import Flask, abort, redirect, render_template, request, send_from_directory, session
 from werkzeug.utils import secure_filename
 
-from compile_and_recommend import MODEL, run_pipeline
+from compile_and_recommend import MODEL, build_model_features, run_pipeline
 from hybrid_pipeline import run_hybrid, run_hybrid_source
 from user_store import (
     authenticate_user,
@@ -177,7 +177,7 @@ def _compute_shap(feats, target_name):
     if EXPL is None or target_name not in ART["class_names"]:
         return []
     target_idx = list(ART["class_names"]).index(target_name)
-    row = pd.DataFrame([feats])[ART["feature_names"]]
+    row = pd.DataFrame([build_model_features(feats)])[ART["feature_names"]]
     X = np.asarray(PIPE.named_steps["preprocess"].transform(row))
     sv = EXPL.shap_values(X)
     sv = np.stack(sv, axis=-1) if isinstance(sv, list) else np.asarray(sv)
@@ -185,6 +185,11 @@ def _compute_shap(feats, target_name):
     names = list(PIPE.named_steps["preprocess"].get_feature_names_out())
     vmax = max(float(np.abs(vals).max()), 1e-9)
     label_map = {m["key"]: m["label"] for m in FEATURE_META}
+    label_map.update({
+        "is_qasm": "OpenQASM Domain",
+        "has_external_io": "External / Host I/O",
+        "ops_per_byte": "Arithmetic Intensity",
+    })
     items = []
     for raw_name, v in sorted(zip(names, vals), key=lambda t: -abs(float(t[1]))):
         fv = float(v)
@@ -264,7 +269,7 @@ def _build_analysis_view(report, filename, defs_raw):
             "is_winner": cls_name == pred["predicted_target"],
         })
 
-    shap_items = _compute_shap(report["features"], pred["predicted_target"])
+    shap_items = _compute_shap(report.get("model_features") or report["features"], pred["predicted_target"])
     conf = float(pred.get("confidence", 0.0))
     circumference = 2 * math.pi * 38
     dash_offset = circumference * (1.0 - max(0.0, min(1.0, conf)))

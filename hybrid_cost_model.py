@@ -12,7 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from compile_and_recommend import MODEL
+from compile_and_recommend import MODEL, build_model_features
 from hybrid_segmenter import Segment
 
 # =============================================================================
@@ -69,10 +69,11 @@ def _load_measured_df() -> pd.DataFrame:
     return _MEASURED_DF_CACHE
 
 
-def predict_prior(features: Dict[str, Any]) -> Dict[str, Any]:
+def predict_prior(features: Dict[str, Any], warnings: Optional[List[str]] = None, is_qasm: bool = False) -> Dict[str, Any]:
     """Return Random Forest profiled-device recommendation & probabilities (prior only)."""
     art = _load_model_art()
-    row = pd.DataFrame([features])[art["feature_names"]]
+    enriched = build_model_features(features, warnings=warnings, is_qasm=is_qasm)
+    row = pd.DataFrame([enriched])[art["feature_names"]]
     probs = art["model"].predict_proba(row)[0]
     classes = list(art["class_names"])
     best_idx = int(np.argmax(probs))

@@ -17,20 +17,34 @@ from features import extract_features
 from frontend import cpp_to_mlir
 from qasm_features import extract_qasm_features
 
-MODEL = os.environ.get("MODEL_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "model",
-                                                  "workload_partitioning_best_model.joblib"))
+_V2_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "workload_partitioning_v2_model.joblib")
+_V1_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "workload_partitioning_best_model.joblib")
+MODEL = os.environ.get("MODEL_PATH", _V2_MODEL if os.path.isfile(_V2_MODEL) else _V1_MODEL)
 
 
-def predict(features, api=None):
+def build_model_features(features, warnings=None, is_qasm=False):
+    """Build the 8-feature input vector (including domain, host I/O, and arithmetic intensity)."""
+    ops = float(features.get("operation_count", 0) or 0.0)
+    mem_mb = float(features.get("memory_usage_mb", 0) or 0.0)
+    has_io = 1.0 if any("function calls" in str(w) for w in (warnings or [])) else 0.0
+    out = dict(features)
+    out.setdefault("is_qasm", 1.0 if is_qasm else 0.0)
+    out.setdefault("has_external_io", has_io)
+    out.setdefault("ops_per_byte", ops / max(mem_mb * 1048576.0, 1.0))
+    return out
+
+
+def predict(features, api=None, warnings=None, is_qasm=False):
+    model_feats = build_model_features(features, warnings=warnings, is_qasm=is_qasm)
     if api:
         import requests
-        r = requests.post(api.rstrip("/") + "/predict", json=features, timeout=15)
+        r = requests.post(api.rstrip("/") + "/predict", json=model_feats, timeout=15)
         if r.status_code != 200:
             raise RuntimeError(f"API error {r.status_code}: {r.text}")
         return r.json()
     import joblib
     art = joblib.load(MODEL)
-    p = art["model"].predict_proba(pd.DataFrame([features])[art["feature_names"]])[0]
+    p = art["model"].predict_proba(pd.DataFrame([model_feats])[art["feature_names"]])[0]
     k = int(p.argmax())
     t = art["class_names"][k]
     return {"predicted_target": t, "backend": BACKEND_NAME[t], "confidence": round(float(p[k]), 4),
@@ -52,8 +66,10 @@ def run_pipeline(path, defines=None, api=None, outdir="out", force_target=None, 
         ex = extract_qasm_features(qasm)
     else:
         raise ValueError(f"unsupported input type '{ext}' (use .cpp/.c or .qasm/.qasm3)")
-    report.update(features=ex["features"], extraction_confidence=ex["confidence"], warnings=ex["warnings"])
-    pred = predict(ex["features"], api)
+    model_feats = build_model_features(ex["features"], warnings=ex["warnings"], is_qasm=(qasm is not None))
+    report.update(features=ex["features"], model_features=model_feats,
+                  extraction_confidence=ex["confidence"], warnings=ex["warnings"])
+    pred = predict(ex["features"], api, warnings=ex["warnings"], is_qasm=(qasm is not None))
     if qasm is None and not force_target and pred["predicted_target"] == "Quantum":
         probs = pred.get("probabilities", {})
         ops = ex["features"].get("operation_count", 0)

@@ -13,7 +13,9 @@ import joblib
 import pandas as pd
 from flask import Flask, jsonify, request
 
-MODEL_PATH = os.environ.get("MODEL_PATH", "workload_partitioning_best_model.joblib")
+_DEFAULT_V2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "workload_partitioning_v2_model.joblib")
+_DEFAULT_V1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "workload_partitioning_best_model.joblib")
+MODEL_PATH = os.environ.get("MODEL_PATH", _DEFAULT_V2 if os.path.isfile(_DEFAULT_V2) else _DEFAULT_V1)
 
 # Dataset label -> (compiler backend, human-readable recommendation)
 BACKENDS = {
@@ -26,6 +28,7 @@ artifact = joblib.load(MODEL_PATH)
 model = artifact["model"]
 CLASS_NAMES = list(artifact["class_names"])
 FEATURES = list(artifact["feature_names"])
+CORE_FEATURES = ["input_size", "operation_count", "loop_count", "branch_count", "memory_usage_mb"]
 assert "workload" not in FEATURES, "model artifact must not use the workload group key as a feature"
 
 app = Flask(__name__)
@@ -36,11 +39,25 @@ def _validate(item, idx=None):
     where = f"instances[{idx}]: " if idx is not None else ""
     if not isinstance(item, dict):
         return None, f"{where}each input must be a JSON object"
-    missing = [f for f in FEATURES if f not in item]
+    required = [f for f in CORE_FEATURES if f in FEATURES]
+    missing = [f for f in required if f not in item]
     if missing:
         return None, f"{where}missing feature(s): {missing}"
     row = {}
     for f in FEATURES:
+        if f not in item:
+            if f == "is_qasm":
+                row[f] = 0.0
+                continue
+            if f == "has_external_io":
+                row[f] = 0.0
+                continue
+            if f == "ops_per_byte":
+                ops = float(item.get("operation_count", 0.0))
+                mem_b = max(float(item.get("memory_usage_mb", 0.0)) * 1048576.0, 1.0)
+                row[f] = ops / mem_b
+                continue
+            return None, f"{where}missing feature(s): {[f]}"
         v = item[f]
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return None, f"{where}'{f}' must be a number"
