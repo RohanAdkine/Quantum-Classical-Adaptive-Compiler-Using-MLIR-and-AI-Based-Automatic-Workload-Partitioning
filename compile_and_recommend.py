@@ -46,16 +46,19 @@ def run_pipeline(path, defines=None, api=None, outdir="out", force_target=None, 
         mlir, _ = cpp_to_mlir(path, defines)
         ex = extract_features(mlir)
         qasm = None
-    elif ext == ".qasm":
+    elif ext in (".qasm", ".qasm3"):
+        mlir = ""
         qasm = open(path).read()
         ex = extract_qasm_features(qasm)
     else:
-        raise ValueError(f"unsupported input type '{ext}' (use .cpp/.c or .qasm)")
+        raise ValueError(f"unsupported input type '{ext}' (use .cpp/.c or .qasm/.qasm3)")
     report.update(features=ex["features"], extraction_confidence=ex["confidence"], warnings=ex["warnings"])
     pred = predict(ex["features"], api)
     if qasm is None and not force_target and pred["predicted_target"] == "Quantum":
         probs = pred.get("probabilities", {})
-        if ex["features"].get("operation_count", 0) == 0:
+        ops = ex["features"].get("operation_count", 0)
+        has_calls = any("function calls" in w for w in ex["warnings"])
+        if ops == 0 or (ops < 100 and has_calls):
             classical = "CPU"
         else:
             classical = "CPU" if probs.get("CPU", 0.0) >= probs.get("GPU", 0.0) else "GPU"
@@ -88,6 +91,18 @@ def run_pipeline(path, defines=None, api=None, outdir="out", force_target=None, 
         report["backend"] = cpu_backend(path, defines, od, run=run_binary)
     elif qasm is None and target == "GPU":
         report["backend"] = gpu_backend(path, defines, od, ex["features"])
+        if (
+            report["backend"].get("status") == "TEMPLATE"
+            and run_binary
+            and "llvm.func @main(" in mlir
+            and "llvm.func @kernel(" not in mlir
+        ):
+            cpu_res = cpu_backend(path, defines, od, run=True)
+            if cpu_res.get("stdout") is not None:
+                report["backend"]["stdout"] = cpu_res["stdout"]
+                report["backend"]["notes"] += (
+                    f" | standalone main() also ran locally on CPU LLVM ({cpu_res.get('runtime_ms')} ms) for stdout"
+                )
     elif qasm is None and target == "Quantum":
         report["backend"] = unsupported("recommended target is QPU but there is no lowering from C++ to OpenQASM; "
                                         "supply the algorithm as a circuit (.qasm)")

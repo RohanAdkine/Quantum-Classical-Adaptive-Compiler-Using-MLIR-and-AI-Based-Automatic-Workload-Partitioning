@@ -70,7 +70,7 @@ init_db()
 ART = joblib.load(MODEL)
 PIPE = ART["model"]
 EXPL = shap.TreeExplainer(PIPE.named_steps["clf"]) if hasattr(PIPE.named_steps["clf"], "estimators_") else None
-ALLOWED = {".cpp", ".cc", ".c", ".qasm"}
+ALLOWED = {".cpp", ".cc", ".cxx", ".c", ".qasm", ".qasm3"}
 
 SAMPLE_PROGRAMS = [
     {"name": "matmul.cpp", "label": "matmul.cpp", "defs": "N=64", "kind": "C++"},

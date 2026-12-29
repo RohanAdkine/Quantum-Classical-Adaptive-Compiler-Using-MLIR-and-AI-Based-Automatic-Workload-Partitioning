@@ -680,7 +680,16 @@ def qpu_backend(qasm_text, outdir, name="circuit", shots=1024):
     os.makedirs(outdir, exist_ok=True)
     from qiskit import QuantumCircuit, qasm3, transpile
     from qiskit_aer import AerSimulator
-    qc = qasm3.loads(qasm_text) if "OPENQASM 3" in qasm_text else QuantumCircuit.from_qasm_str(qasm_text)
+    from qasm_features import qasm3_to_qasm2_fallback
+
+    is_qasm3 = "OPENQASM 3" in qasm_text or bool(re.search(r"^\s*(qubit|bit)\b", qasm_text, re.M))
+    if is_qasm3:
+        try:
+            qc = qasm3.loads(qasm_text)
+        except Exception:
+            qc = QuantumCircuit.from_qasm_str(qasm3_to_qasm2_fallback(qasm_text))
+    else:
+        qc = QuantumCircuit.from_qasm_str(qasm_text)
     p3 = os.path.join(outdir, f"{name}.qasm3")
     open(p3, "w").write(qasm3.dumps(qc))
     res = dict(status="REAL", kind="OpenQASM", artifacts=[p3], qubits=qc.num_qubits, gates=qc.size(), depth=qc.depth())

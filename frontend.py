@@ -40,7 +40,14 @@ def cpp_to_llvm_ir(src, defines=None, workdir=None):
     cmd = [_tool("clang++"), "-O0", "-Xclang", "-disable-O0-optnone", "-S", "-emit-llvm", "-o", raw]
     cmd += [f"-D{k}={v}" for k, v in (defines or {}).items()]
     _run(cmd + [src])
-    _run([_tool("opt"), "-passes=mem2reg,instcombine,simplifycfg", "-S", raw, "-o", clean])
+    try:
+        _run([_tool("opt"), "-passes=mem2reg,instcombine,simplifycfg", "-S", raw, "-o", clean])
+    except RuntimeError as exc:
+        if "Instruction Combining did not reach a fixpoint" not in str(exc):
+            raise
+        # LLVM 18 opt occasionally aborts on STL-heavy C++ (e.g. std::vector/std::sort) inside instcombine;
+        # retrying without instcombine preserves valid SSA IR without altering CFG structure.
+        _run([_tool("opt"), "-passes=mem2reg,simplifycfg", "-S", raw, "-o", clean])
     return open(clean).read(), clean
 
 

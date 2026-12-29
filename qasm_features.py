@@ -15,21 +15,61 @@ SKIP = ("OPENQASM", "include", "qreg", "creg", "qubit", "bit", "measure", "barri
 _NON_GATE = ("measure", "barrier", "reset", "delay")
 
 
+def qasm3_to_qasm2_fallback(text):
+    """Translate common OpenQASM 3 statements to OpenQASM 2 when qiskit_qasm3_import is absent."""
+    out = []
+    has_header = False
+    has_inc = False
+    for raw_line in text.splitlines():
+        line = re.sub(r"//.*", "", raw_line).strip()
+        if not line:
+            continue
+        if re.match(r"OPENQASM\s+3(?:\.0)?\s*;", line):
+            out.append("OPENQASM 2.0;")
+            has_header = True
+            continue
+        if re.match(r'include\s+"stdgates\.inc"\s*;', line):
+            out.append('include "qelib1.inc";')
+            has_inc = True
+            continue
+        if re.match(r'include\s+"qelib1\.inc"\s*;', line):
+            has_inc = True
+        line = re.sub(r"^qubit\s*\[(\d+)\]\s+(\w+)\s*;$", r"qreg \2[\1];", line)
+        line = re.sub(r"^qubit\s+(\w+)\s*;$", r"qreg \1[1];", line)
+        line = re.sub(r"^bit\s*\[(\d+)\]\s+(\w+)\s*;$", r"creg \2[\1];", line)
+        line = re.sub(r"^bit\s+(\w+)\s*;$", r"creg \1[1];", line)
+        line = re.sub(r"^(\w+(?:\[\d+\])?)\s*=\s*measure\s+(\w+(?:\[\d+\])?)\s*;$", r"measure \2 -> \1;", line)
+        line = re.sub(r"^p\s*\(", "u1(", line)
+        line = re.sub(r"^cp\s*\(", "cu1(", line)
+        out.append(line)
+    if not has_inc:
+        insert_at = 1 if (out and out[0].startswith("OPENQASM")) else 0
+        out.insert(insert_at, 'include "qelib1.inc";')
+    if not has_header and (not out or not out[0].startswith("OPENQASM")):
+        out.insert(0, "OPENQASM 2.0;")
+    return "\n".join(out) + "\n"
+
+
 def _load_circuit(text):
     try:
         from qiskit import QuantumCircuit
     except Exception as e:
         return None, "qiskit not available: %s" % e
     errs = []
-    try:
-        return QuantumCircuit.from_qasm_str(text), None
-    except Exception as e:
-        errs.append("qasm2: %s" % str(e)[:80])
+    if "OPENQASM 3" not in text and not re.search(r"^\s*(qubit|bit)\b", text, re.M):
+        try:
+            return QuantumCircuit.from_qasm_str(text), None
+        except Exception as e:
+            errs.append("qasm2: %s" % str(e)[:80])
     try:
         from qiskit import qasm3
         return qasm3.loads(text), None
     except Exception as e:
         errs.append("qasm3: %s" % str(e)[:80])
+    try:
+        return QuantumCircuit.from_qasm_str(qasm3_to_qasm2_fallback(text)), None
+    except Exception as e:
+        errs.append("qasm3-fallback: %s" % str(e)[:80])
     return None, "; ".join(errs)
 
 
