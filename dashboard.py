@@ -300,6 +300,7 @@ def _build_analysis_view(report, filename, defs_raw):
         "runtime_ms": backend.get("runtime_ms"),
         "e2e_ms": backend.get("e2e_ms"),
         "gpu_name": backend.get("gpu_name"),
+        "stdout": backend.get("stdout"),
         "qpu_meta": {
             "qubits": backend.get("qubits"),
             "gates": backend.get("gates"),

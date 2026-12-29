@@ -53,12 +53,29 @@ def run_pipeline(path, defines=None, api=None, outdir="out", force_target=None, 
         raise ValueError(f"unsupported input type '{ext}' (use .cpp/.c or .qasm)")
     report.update(features=ex["features"], extraction_confidence=ex["confidence"], warnings=ex["warnings"])
     pred = predict(ex["features"], api)
+    if qasm is None and not force_target and pred["predicted_target"] == "Quantum":
+        probs = pred.get("probabilities", {})
+        if ex["features"].get("operation_count", 0) == 0:
+            classical = "CPU"
+        else:
+            classical = "CPU" if probs.get("CPU", 0.0) >= probs.get("GPU", 0.0) else "GPU"
+        raw_q = probs.get("Quantum", pred.get("confidence", 0.0))
+        report["warnings"].append(
+            f"raw model favoured Quantum ({raw_q:.0%}) due to small static counts, but C++ cannot lower to OpenQASM; "
+            f"constrained to classical target {classical}"
+        )
+        pred["predicted_target"] = classical
+        pred["backend"] = BACKEND_NAME[classical]
+        pred["confidence"] = round(float(probs.get(classical, pred["confidence"])), 4)
+        pred["recommendation"] = f"Execute using {classical} backend ({BACKEND_NAME[classical]})"
     report["prediction"] = pred
     if ex["confidence"] == "low":
         report["reliability"] = ("UNRELIABLE: data-dependent control flow; extracted loop/branch/op counts do not "
                                  "match the dataset's feature definitions, so treat this target as unverified")
     elif ex["confidence"] == "medium":
         report["reliability"] = "CAUTION: some features use definitions not verified against the dataset"
+    elif ex["features"].get("operation_count", 0) == 0 and any("function calls" in w for w in report["warnings"]):
+        report["reliability"] = "CAUTION: external/uninlined calls are not counted in operation_count; treat features as incomplete"
     else:
         report["reliability"] = "OK"
     target = force_target or pred["predicted_target"]

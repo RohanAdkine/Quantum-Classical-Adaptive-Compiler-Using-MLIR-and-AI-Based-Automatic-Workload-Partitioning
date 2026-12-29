@@ -49,16 +49,28 @@ def cpu_backend(src, defines, outdir, run=True):
     open(drv, "w").write(DRIVER)
     exe = os.path.join(outdir, f"{stem}.cpu.bin")
     clang = os.path.join(LLVM_BIN, "clang++")
-    r = subprocess.run([clang, "-O0", drv, p_ll, "-o", exe], capture_output=True, text=True)
+    has_main = bool(re.search(r"define\b.*@main\(", ll)) and not bool(re.search(r"define\b.*@kernel\(", ll))
+    cmd = [clang, "-O0", p_ll, "-o", exe] if has_main else [clang, "-O0", drv, p_ll, "-o", exe]
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return dict(status="FAILED", kind="LLVM", artifacts=[p_mlir, p_ll], notes=r.stderr[-600:])
     ms = None
+    stdout_txt = None
     if run:
-        proc = subprocess.run([exe], capture_output=True, text=True, timeout=120)
-        ms = float(proc.stdout.strip()) if proc.returncode == 0 else None
-    return dict(status="REAL", kind="LLVM", artifacts=[p_mlir, p_ll, exe], runtime_ms=ms,
-                notes="MLIR -> LLVM IR (mlir-translate) -> clang -O0 -> executed once on this CPU. Built at -O0 on purpose: the "
-                      "standalone kernel has no observable output, so -O2 deletes it as dead code. Timing = unoptimised baseline, indicative only")
+        if has_main:
+            t0 = time.perf_counter()
+            proc = subprocess.run([exe], input="", capture_output=True, text=True, timeout=15)
+            ms = round((time.perf_counter() - t0) * 1e3, 3) if proc.returncode == 0 else None
+            stdout_txt = proc.stdout[:1000] if proc.stdout else None
+        else:
+            proc = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+            ms = float(proc.stdout.strip()) if proc.returncode == 0 else None
+    res = dict(status="REAL", kind="LLVM", artifacts=[p_mlir, p_ll, exe], runtime_ms=ms,
+               notes="MLIR -> LLVM IR (mlir-translate) -> clang -O0 -> executed once on this CPU. Built at -O0 on purpose: the "
+                     "standalone kernel has no observable output, so -O2 deletes it as dead code. Timing = unoptimised baseline, indicative only")
+    if stdout_txt is not None:
+        res["stdout"] = stdout_txt
+    return res
 
 
 CUDA_MATMUL_KERNEL = r'''#define N {N}

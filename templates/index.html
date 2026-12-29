@@ -378,6 +378,13 @@
               {% endif %}
             </div>
 
+            {% if result.stdout %}
+            <div style="margin-bottom: 14px;">
+              <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: var(--text-muted);">Program Output (stdout)</div>
+              <pre style="margin: 0; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 0.82rem; white-space: pre-wrap; overflow-x: auto;">{{ result.stdout }}</pre>
+            </div>
+            {% endif %}
+
             {% if result.counts_top5 %}
             <div style="margin-bottom: 16px;">
               <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 8px;">Aer Simulator Top-5 Measurement Outcomes</div>
