@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Login — AI Workload Partitioning</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wp-theme");
+        document.documentElement.setAttribute("data-theme", saved || "light");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="navbar">
+    <div class="navbar-inner">
+      <a href="/login" class="brand" style="text-decoration: none;">
+        <span class="brand-mark" aria-hidden="true">WP</span>
+        <span>AI Workload Partitioning</span>
+      </a>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <a href="/register" class="btn btn-primary" style="padding: 6px 14px; font-size: 12px; text-decoration: none;">Register</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="auth-shell">
+    <div class="auth-grid">
+      <section class="auth-showcase">
+        <div>
+          <span class="chip" style="background: rgba(255,255,255,0.16); color: #fff; border-color: rgba(255,255,255,0.28);">MLIR · OpenQASM · Random Forest</span>
+          <h1>Quantum-Classical Adaptive Compiler</h1>
+          <p>Analyze C/C++ kernels, OpenQASM circuits, and multi-region hybrid workloads across CPU (LLVM), GPU (CuPy NVRTC CUDA), and Quantum (Qiskit Aer).</p>
+        </div>
+
+        <ul class="auth-feature-list">
+          <li><span class="auth-check">&#10003;</span><span>Extracts 5 static MLIR &amp; QASM features with reliability warnings for data-dependent loops.</span></li>
+          <li><span class="auth-check">&#10003;</span><span>Explains every profiled-device recommendation with TreeSHAP feature attributions.</span></li>
+          <li><span class="auth-check">&#10003;</span><span>Partitions hybrid <span class="mono">@region</span> programs with cost-model placement and live execution.</span></li>
+          <li><span class="auth-check">&#10003;</span><span>Automatically saves every single-file and hybrid test run to your account history.</span></li>
+        </ul>
+
+        <div style="font-size: 11.5px; color: rgba(255,255,255,0.75);">
+          PCCOE B.Tech Project · Profiled-device recommendation engine (not proven optimal targets)
+        </div>
+      </section>
+
+      <section class="auth-panel">
+        <div>
+          <h2 class="page-title" style="font-size: 22px;">Sign in to your workspace</h2>
+          <p class="page-sub">Enter your credentials to upload files, run hybrid pipelines, and view saved tests.</p>
+        </div>
+
+        {% if error %}
+        <div class="alert alert-danger" role="alert">
+          <div class="alert-body">{{ error }}</div>
+        </div>
+        {% endif %}
+
+        <form method="post" action="/login" class="auth-form">
+          <div class="field">
+            <label for="identifier">Username or Email</label>
+            <input id="identifier" name="identifier" class="input" value="{{ identifier or '' }}" placeholder="rohan or rohan@example.com" required autofocus>
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" type="password" name="password" class="input" placeholder="Enter your password" required>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width: 100%; padding: 10px 16px; margin-top: 4px;">Sign In</button>
+        </form>
+
+        <div class="subtle" style="font-size: 13px; text-align: center; padding-top: 4px; border-top: 1px solid var(--border);">
+          Don't have an account? <a href="/register" style="font-weight: 600;">Create an account</a>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

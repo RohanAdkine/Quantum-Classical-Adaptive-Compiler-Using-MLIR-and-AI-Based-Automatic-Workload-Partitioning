@@ -10,19 +10,53 @@ import html
 import json
 import math
 import os
+import secrets
 import tempfile
 
 import joblib
 import numpy as np
 import pandas as pd
 import shap
-from flask import Flask, abort, render_template, request, send_from_directory
+from flask import Flask, abort, redirect, render_template, request, send_from_directory, session
 from werkzeug.utils import secure_filename
 
-from compile_and_recommend import MODEL, run_pipeline
+from compile_and_recommend import MODEL, build_model_features, run_pipeline
 from hybrid_pipeline import run_hybrid, run_hybrid_source
+from user_store import (
+    authenticate_user,
+    create_user,
+    delete_user_run,
+    get_user,
+    init_db,
+    list_user_runs,
+    save_hybrid_run,
+    save_single_run,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_secret_key():
+    env_key = os.environ.get("DASH_SECRET_KEY")
+    if env_key:
+        return env_key
+    secret_path = os.path.join(BASE_DIR, ".dash_secret")
+    if os.path.isfile(secret_path):
+        try:
+            with open(secret_path, "r", encoding="utf-8") as fh:
+                k = fh.read().strip()
+                if k:
+                    return k
+        except OSError:
+            pass
+    key = secrets.token_hex(32)
+    try:
+        with open(secret_path, "w", encoding="utf-8") as fh:
+            fh.write(key)
+    except OSError:
+        pass
+    return key
+
 
 app = Flask(
     __name__,
@@ -30,11 +64,13 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 app.config["MAX_CONTENT_LENGTH"] = 1_000_000
+app.secret_key = _load_secret_key()
+init_db()
 
 ART = joblib.load(MODEL)
 PIPE = ART["model"]
 EXPL = shap.TreeExplainer(PIPE.named_steps["clf"]) if hasattr(PIPE.named_steps["clf"], "estimators_") else None
-ALLOWED = {".cpp", ".cc", ".c", ".qasm"}
+ALLOWED = {".cpp", ".cc", ".cxx", ".c", ".qasm", ".qasm3"}
 
 SAMPLE_PROGRAMS = [
     {"name": "matmul.cpp", "label": "matmul.cpp", "defs": "N=64", "kind": "C++"},
@@ -141,7 +177,7 @@ def _compute_shap(feats, target_name):
     if EXPL is None or target_name not in ART["class_names"]:
         return []
     target_idx = list(ART["class_names"]).index(target_name)
-    row = pd.DataFrame([feats])[ART["feature_names"]]
+    row = pd.DataFrame([build_model_features(feats)])[ART["feature_names"]]
     X = np.asarray(PIPE.named_steps["preprocess"].transform(row))
     sv = EXPL.shap_values(X)
     sv = np.stack(sv, axis=-1) if isinstance(sv, list) else np.asarray(sv)
@@ -149,6 +185,11 @@ def _compute_shap(feats, target_name):
     names = list(PIPE.named_steps["preprocess"].get_feature_names_out())
     vmax = max(float(np.abs(vals).max()), 1e-9)
     label_map = {m["key"]: m["label"] for m in FEATURE_META}
+    label_map.update({
+        "is_qasm": "OpenQASM Domain",
+        "has_external_io": "External / Host I/O",
+        "ops_per_byte": "Arithmetic Intensity",
+    })
     items = []
     for raw_name, v in sorted(zip(names, vals), key=lambda t: -abs(float(t[1]))):
         fv = float(v)
@@ -228,7 +269,7 @@ def _build_analysis_view(report, filename, defs_raw):
             "is_winner": cls_name == pred["predicted_target"],
         })
 
-    shap_items = _compute_shap(report["features"], pred["predicted_target"])
+    shap_items = _compute_shap(report.get("model_features") or report["features"], pred["predicted_target"])
     conf = float(pred.get("confidence", 0.0))
     circumference = 2 * math.pi * 38
     dash_offset = circumference * (1.0 - max(0.0, min(1.0, conf)))
@@ -264,6 +305,7 @@ def _build_analysis_view(report, filename, defs_raw):
         "runtime_ms": backend.get("runtime_ms"),
         "e2e_ms": backend.get("e2e_ms"),
         "gpu_name": backend.get("gpu_name"),
+        "stdout": backend.get("stdout"),
         "qpu_meta": {
             "qubits": backend.get("qubits"),
             "gates": backend.get("gates"),
@@ -574,9 +616,31 @@ def _build_hybrid_view(res):
     }
 
 
+def _current_user():
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    user = get_user(int(uid))
+    if user is None:
+        session.pop("user_id", None)
+    return user
+
+
+def _login_gate(message="Please sign in first to access the dashboard and upload files."):
+    """Return None if authenticated, else redirect (GET) or 401 login page (POST)."""
+    if _current_user() is not None:
+        return None
+    if request.method == "GET":
+        return redirect("/login")
+    return render_template("login.html", error=message, identifier=""), 401
+
+
 @app.route("/sample/<path:filename>", methods=["GET"])
 def sample_file(filename):
     """Serve whitelisted read-only sample inputs from programs/ for one-click loading."""
+    gate = _login_gate()
+    if gate is not None:
+        return gate
     allowed_names = {s["name"] for s in SAMPLE_PROGRAMS}
     if filename not in allowed_names:
         abort(404)
@@ -586,38 +650,95 @@ def sample_file(filename):
     return send_from_directory(prog_dir, filename, as_attachment=False, mimetype="text/plain")
 
 
-@app.route("/", methods=["GET", "POST"])
-def index():
-    experiments = _load_experiments()
-    benchmark = _load_benchmark()
-    scheduling = _load_scheduling()
-    samples = _available_samples()
+def _base_context(active_tab="home"):
     hybrid_examples = _list_hybrid_examples()
-    dash_port = int(os.environ.get("PORT_DASH", 5003))
-
-    ctx = {
-        "active_tab": "analyse",
+    user = _current_user()
+    saved_runs = list_user_runs(user["id"]) if user else []
+    return {
+        "active_tab": active_tab,
         "error": None,
         "result": None,
         "last_defs": "",
         "last_run": False,
-        "experiments": experiments,
-        "benchmark": benchmark,
-        "scheduling": scheduling,
-        "samples": samples,
+        "experiments": _load_experiments(),
+        "benchmark": _load_benchmark(),
+        "scheduling": _load_scheduling(),
+        "samples": _available_samples(),
         "hybrid_examples": hybrid_examples,
         "selected_hybrid": hybrid_examples[0]["name"] if hybrid_examples else "",
         "hybrid_result": None,
         "hybrid_error": None,
-        "dash_port": dash_port,
+        "dash_port": int(os.environ.get("PORT_DASH", 5003)),
+        "current_user": user,
+        "saved_runs": saved_runs,
     }
 
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if _current_user() is not None and request.method == "GET":
+        return redirect("/?tab=home")
     if request.method == "GET":
-        tab = request.args.get("tab", "analyse")
-        if tab in ("analyse", "experiments", "benchmark", "scheduling", "hybrid", "about"):
+        return render_template("login.html", error=None, identifier="")
+    identifier = request.form.get("identifier", "")
+    password = request.form.get("password", "")
+    user, err = authenticate_user(identifier, password)
+    if err:
+        return render_template("login.html", error=err, identifier=identifier), 401
+    session["user_id"] = user["id"]
+    return redirect("/?tab=home")
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if _current_user() is not None and request.method == "GET":
+        return redirect("/?tab=home")
+    if request.method == "GET":
+        return render_template("register.html", error=None, username="", email="")
+    username = request.form.get("username", "")
+    email = request.form.get("email", "")
+    password = request.form.get("password", "")
+    confirm = request.form.get("confirm_password", "")
+    if password != confirm:
+        return render_template("register.html", error="Passwords do not match.", username=username, email=email), 400
+    user, err = create_user(username, email, password)
+    if err:
+        return render_template("register.html", error=err, username=username, email=email), 400
+    session["user_id"] = user["id"]
+    return redirect("/?tab=home")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect("/login")
+
+
+@app.route("/history/delete/<int:run_id>", methods=["POST"])
+def history_delete(run_id):
+    gate = _login_gate()
+    if gate is not None:
+        return gate
+    user = _current_user()
+    if user:
+        delete_user_run(user["id"], run_id)
+    return redirect("/?tab=home")
+
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    gate = _login_gate("Please sign in first before uploading or analysing files.")
+    if gate is not None:
+        return gate
+    ctx = _base_context(active_tab="home")
+
+    if request.method == "GET":
+        tab = request.args.get("tab", "home")
+        if tab in ("home", "analyse", "experiments", "benchmark", "scheduling", "hybrid", "about"):
             ctx["active_tab"] = tab
         return render_template("index.html", **ctx)
 
+    ctx["active_tab"] = "analyse"
     f = request.files.get("src")
     defs_raw = request.form.get("defs", "")
     run_bin = bool(request.form.get("run"))
@@ -637,6 +758,9 @@ def index():
         f.save(path)
         report = run_pipeline(path, defs, outdir=os.path.join(tmp, "out"), run_binary=run_bin)
         ctx["result"] = _build_analysis_view(report, f.filename or safe_name, defs_raw)
+        if ctx["current_user"]:
+            save_single_run(ctx["current_user"]["id"], ctx["result"])
+            ctx["saved_runs"] = list_user_runs(ctx["current_user"]["id"])
     except Exception as exc:
         ctx["error"] = f"Error: {str(exc)[:600]}"
         return render_template("index.html", **ctx), 400
@@ -646,29 +770,10 @@ def index():
 
 @app.route("/hybrid", methods=["GET", "POST"])
 def hybrid_tab():
-    experiments = _load_experiments()
-    benchmark = _load_benchmark()
-    scheduling = _load_scheduling()
-    samples = _available_samples()
-    hybrid_examples = _list_hybrid_examples()
-    dash_port = int(os.environ.get("PORT_DASH", 5003))
-
-    ctx = {
-        "active_tab": "hybrid",
-        "error": None,
-        "result": None,
-        "last_defs": "",
-        "last_run": False,
-        "experiments": experiments,
-        "benchmark": benchmark,
-        "scheduling": scheduling,
-        "samples": samples,
-        "hybrid_examples": hybrid_examples,
-        "selected_hybrid": hybrid_examples[0]["name"] if hybrid_examples else "",
-        "hybrid_result": None,
-        "hybrid_error": None,
-        "dash_port": dash_port,
-    }
+    gate = _login_gate("Please sign in first before running hybrid partitioning.")
+    if gate is not None:
+        return gate
+    ctx = _base_context(active_tab="hybrid")
 
     if request.method == "GET":
         return render_template("index.html", **ctx)
@@ -692,12 +797,15 @@ def hybrid_tab():
             )
             res["source"] = upload.filename
         else:
-            allowed_ex = {e["name"]: e["relpath"] for e in hybrid_examples}
+            allowed_ex = {e["name"]: e["relpath"] for e in ctx["hybrid_examples"]}
             if chosen_example not in allowed_ex:
                 raise ValueError(f"Unknown hybrid example '{chosen_example}'")
             ex_path = os.path.join(BASE_DIR, allowed_ex[chosen_example])
             res = run_hybrid(ex_path, execute=execute, allow_gpu=allow_gpu, outdir=tmp)
         ctx["hybrid_result"] = _build_hybrid_view(res)
+        if ctx["current_user"]:
+            save_hybrid_run(ctx["current_user"]["id"], ctx["hybrid_result"])
+            ctx["saved_runs"] = list_user_runs(ctx["current_user"]["id"])
     except Exception as exc:
         ctx["hybrid_error"] = str(exc)[:600]
         return render_template("index.html", **ctx), 400

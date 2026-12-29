@@ -41,15 +41,28 @@
       }
     });
   });
-  var serverTab = document.body ? document.body.getAttribute("data-active-tab") : "analyse";
-  if (serverTab && serverTab !== "analyse" && document.getElementById("tab-" + serverTab)) {
+  var serverTab = document.body ? document.body.getAttribute("data-active-tab") : "home";
+  var hasPost = document.body ? document.body.getAttribute("data-has-post") === "1" : false;
+  if (hasPost && serverTab && document.getElementById("tab-" + serverTab)) {
     activateTab(serverTab);
-  } else if (window.location.hash) {
-    var h = window.location.hash.slice(1);
-    if (document.getElementById("tab-" + h)) {
-      activateTab(h);
-    }
+  } else if (window.location.hash && document.getElementById("tab-" + window.location.hash.slice(1))) {
+    activateTab(window.location.hash.slice(1));
+  } else if (serverTab && document.getElementById("tab-" + serverTab)) {
+    activateTab(serverTab);
   }
+
+  document.querySelectorAll("[data-jump-tab]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var target = btn.getAttribute("data-jump-tab");
+      if (target && document.getElementById("tab-" + target)) {
+        activateTab(target);
+        if (history.replaceState) {
+          history.replaceState(null, "", "#" + target);
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+  });
 
   // 3. Drag-and-drop file upload + selected file display + sample loader + submit spinner
   var dropzone = document.getElementById("dropzone");

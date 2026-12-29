@@ -94,7 +94,7 @@ def plan_placement(
         if not allow_gpu and "GPU" in devs and sname not in force_devices and seg.device_hint == "auto":
             devs = [d for d in devs if d != "GPU"] or ["CPU"]
         allowed[sname] = devs
-        priors[sname] = predict_prior(seg.features)
+        priors[sname] = predict_prior(seg.features, warnings=seg.warnings, is_qasm=(seg.kind == "qasm"))
         seg_costs[sname] = {d: estimate_segment_time_ms(seg, d) for d in devs}
 
     order = list(task_graph.topo_order)
